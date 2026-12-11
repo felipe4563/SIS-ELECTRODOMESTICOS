@@ -14,6 +14,7 @@ export const comprasService = {
       headers: { 'Content-Type': 'multipart/form-data' },
     });
   },
+  eliminarFacturaImagen: (id) => api.delete(`/compras/${id}/factura-imagen`),
   subirImagenDetalle: (id, idDetalle, file) => {
     const form = new FormData();
     form.append('imagen', file);

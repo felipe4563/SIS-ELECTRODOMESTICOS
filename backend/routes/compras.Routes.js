@@ -24,7 +24,7 @@ const storage = multer.diskStorage({
 });
 const upload = multer({
   storage,
-  limits: { fileSize: 5 * 1024 * 1024 },
+  limits: { fileSize: 10 * 1024 * 1024 }, // 10 MB (el frontend comprime antes de subir)
   fileFilter: (req, file, cb) => {
     const allowed = ['.jpg', '.jpeg', '.png', '.webp'];
     const ext = path.extname(file.originalname).toLowerCase();
@@ -44,6 +44,7 @@ router.put ('/:id', authMiddleware, checkPermission('editar_pre_pedido','compras
 router.put ('/:id/factura', authMiddleware, puedeEditarFactura, ctrl.actualizarFacturaCompra);
 router.post('/:id/factura-imagen', authMiddleware, puedeEditarFactura,
   upload.single('imagen'), validateMagic(IMAGES_ONLY), ctrl.subirFacturaImagen);
+router.delete('/:id/factura-imagen', authMiddleware, puedeEditarFactura, ctrl.eliminarFacturaImagen);
 router.post('/:id/detalle/:idDetalle/imagen', authMiddleware, puedeEditarFactura,
   upload.single('imagen'), validateMagic(IMAGES_ONLY), ctrl.subirImagenDetalle);
 router.post('/:id/detalle/:idDetalle/series', authMiddleware, puedeEditarFactura,

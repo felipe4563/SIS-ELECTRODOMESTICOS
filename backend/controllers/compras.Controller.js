@@ -1088,6 +1088,35 @@ const subirFacturaImagen = async (req, res) => {
   }
 };
 
+// ── Eliminar imagen de factura / nota de venta del proveedor ──────────────────
+
+const eliminarFacturaImagen = async (req, res) => {
+  try {
+    const { id } = req.params;
+
+    const [[compra]] = await db.promise().query(
+      `SELECT factura_imagen_url FROM compras WHERE id_compra = ?`, [id]
+    );
+    if (!compra) return res.status(404).json({ error: 'Compra no encontrada' });
+    if (!compra.factura_imagen_url) {
+      return res.status(404).json({ error: 'La compra no tiene imagen de factura' });
+    }
+
+    await db.promise().query(
+      `UPDATE compras SET factura_imagen_url = NULL WHERE id_compra = ?`, [id]
+    );
+
+    const archivo = path.join(__dirname, '..', compra.factura_imagen_url.replace(/^\/+/, ''));
+    fs.unlink(archivo, () => {});
+
+    await auditLog(req.user.id_usuario, 'compras', id, 'UPDATE', getIp(req));
+    res.json({ factura_imagen_url: null, mensaje: 'Imagen eliminada correctamente' });
+  } catch (err) {
+    console.error('[eliminarFacturaImagen]', err);
+    res.status(500).json({ error: 'Error al eliminar la imagen' });
+  }
+};
+
 // ── Subir imagen del producto recibido (por línea de detalle) ─────────────────
 
 const subirImagenDetalle = async (req, res) => {
@@ -1356,7 +1385,7 @@ const anularPago = async (req, res) => {
 module.exports = {
   getFormData,
   getCompras, getCompra,
-  createCompra, updateCompra, actualizarFacturaCompra, subirFacturaImagen, subirImagenDetalle,
+  createCompra, updateCompra, actualizarFacturaCompra, subirFacturaImagen, eliminarFacturaImagen, subirImagenDetalle,
   agregarSerieDetalle, editarSerieDetalle, eliminarSerieDetalle,
   aprobarCompra, confirmarPedido, actualizarCondicionPago, recibirMercaderia, anularCompra,
   createPago, anularPago,

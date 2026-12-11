@@ -6,6 +6,11 @@ import { descargarCompraPDF } from './CompraImprimir';
 import { usePermission }   from '../../hooks/usePermission';
 import { useEmpresa }      from '../../contexts/EmpresaContext';
 import { hoyLocal }        from '../../utils/fechaLocal';
+import { comprimirImagen } from '../../utils/comprimirImagen';
+
+// Tope del backend (multer) para las imágenes de compras. Las fotos se
+// comprimen antes de subirlas, así que en la práctica nunca se llega.
+const MAX_IMAGEN_BYTES = 10 * 1024 * 1024;
 
 const BACKEND = import.meta.env.VITE_API_URL.replace(/\/api\/?$/, '');
 const buildFileUrl = url => !url ? null : (url.startsWith('http') ? url : BACKEND + url);
@@ -138,9 +143,11 @@ function ImagenAmpliable({ url, alt, className }) {
 }
 
 // ── Imagen de factura / nota de venta del proveedor ────────────────────────────
-function FacturaImagenUpload({ id, url, editable, onSubir }) {
-  const [subiendo, setSubiendo] = useState(false);
-  const [err,      setErr]      = useState('');
+function FacturaImagenUpload({ id, url, editable, onSubir, onEliminar }) {
+  const [subiendo,   setSubiendo]   = useState(false);
+  const [eliminando, setEliminando] = useState(false);
+  const [err,        setErr]        = useState('');
+  const ocupado = subiendo || eliminando;
 
   const handleFile = async (e) => {
     const file = e.target.files?.[0];
@@ -148,11 +155,28 @@ function FacturaImagenUpload({ id, url, editable, onSubir }) {
     if (!file) return;
     setSubiendo(true); setErr('');
     try {
-      await onSubir(id, file);
+      const comprimida = await comprimirImagen(file);
+      if (comprimida.size > MAX_IMAGEN_BYTES) {
+        setErr('La imagen no puede pesar más de 10 MB');
+        return;
+      }
+      await onSubir(id, comprimida);
     } catch (error) {
       setErr(error?.response?.data?.error ?? 'Error al subir la imagen');
     } finally {
       setSubiendo(false);
+    }
+  };
+
+  const handleEliminar = async () => {
+    if (!window.confirm('¿Eliminar la foto de la factura? Esta acción no se puede deshacer.')) return;
+    setEliminando(true); setErr('');
+    try {
+      await onEliminar(id);
+    } catch (error) {
+      setErr(error?.response?.data?.error ?? 'Error al eliminar la imagen');
+    } finally {
+      setEliminando(false);
     }
   };
 
@@ -166,12 +190,23 @@ function FacturaImagenUpload({ id, url, editable, onSubir }) {
           <span className="text-zinc-400 dark:text-zinc-500 italic text-sm">Sin imagen</span>
         )}
         {editable && (
-          <label className={`text-xs font-semibold cursor-pointer text-amber-600 dark:text-amber-400 hover:underline ${subiendo ? 'opacity-50 pointer-events-none' : ''}`}>
+          <label className={`text-xs font-semibold cursor-pointer text-amber-600 dark:text-amber-400 hover:underline ${ocupado ? 'opacity-50 pointer-events-none' : ''}`}>
             {subiendo ? 'Subiendo…' : (url ? 'Cambiar' : '+ Tomar foto / subir')}
-            <input type="file" accept="image/*" capture="environment" className="hidden" onChange={handleFile} disabled={subiendo} />
+            <input type="file" accept="image/jpeg,image/png,image/webp" capture="environment" className="hidden" onChange={handleFile} disabled={ocupado} />
           </label>
         )}
+        {editable && url && (
+          <button
+            type="button"
+            onClick={handleEliminar}
+            disabled={ocupado}
+            className="text-xs font-semibold text-red-500 hover:underline disabled:opacity-50"
+          >
+            {eliminando ? 'Eliminando…' : 'Eliminar'}
+          </button>
+        )}
       </div>
+      {editable && <p className="text-[10px] text-zinc-400 dark:text-zinc-500 mt-1">JPG, PNG o WEBP · se comprime al subir (máx. 10 MB)</p>}
       {err && <p className="text-xs text-red-500 mt-1">{err}</p>}
     </div>
   );
@@ -188,7 +223,12 @@ function ImagenDetalleUpload({ id, idDetalle, url, editable, onSubir, compact = 
     if (!file) return;
     setSubiendo(true); setErr('');
     try {
-      await onSubir(id, idDetalle, file);
+      const comprimida = await comprimirImagen(file);
+      if (comprimida.size > MAX_IMAGEN_BYTES) {
+        setErr('La imagen no puede pesar más de 10 MB');
+        return;
+      }
+      await onSubir(id, idDetalle, comprimida);
     } catch (error) {
       setErr(error?.response?.data?.error ?? 'Error al subir la imagen');
     } finally {
@@ -353,7 +393,10 @@ function SeriesDetalle({ series = [], maxCantidad, editable, onAgregar, onEditar
                           <label className={`text-[10px] font-semibold cursor-pointer text-amber-600 dark:text-amber-400 hover:underline ${guardandoEdit ? 'opacity-50 pointer-events-none' : ''}`}>
                             {editFile ? 'Foto nueva ✓' : (url ? 'Cambiar foto' : 'Agregar imagen')}
                             <input type="file" accept="image/*" capture="environment" className="hidden" disabled={guardandoEdit}
-                              onChange={e => setEditFile(e.target.files?.[0] ?? null)} />
+                              onChange={async e => {
+                                const f = e.target.files?.[0];
+                                setEditFile(f ? await comprimirImagen(f) : null);
+                              }} />
                           </label>
                           <div className="flex gap-1.5">
                             <button onClick={() => guardarEdicion(s.id_serie)} disabled={guardandoEdit}
@@ -420,7 +463,10 @@ function SeriesDetalle({ series = [], maxCantidad, editable, onAgregar, onEditar
                 <label className={`text-xs font-semibold cursor-pointer text-amber-600 dark:text-amber-400 hover:underline ${guardando ? 'opacity-50 pointer-events-none' : ''}`}>
                   {file ? 'Foto ✓' : 'Agregar imagen'}
                   <input type="file" accept="image/*" capture="environment" className="hidden" disabled={guardando}
-                    onChange={e => setFile(e.target.files?.[0] ?? null)} />
+                    onChange={async e => {
+                      const f = e.target.files?.[0];
+                      setFile(f ? await comprimirImagen(f) : null);
+                    }} />
                 </label>
                 <button onClick={agregar} disabled={guardando}
                   className="px-3 py-2 rounded-xl bg-amber-400 hover:bg-amber-500 text-zinc-900 text-xs font-semibold disabled:opacity-50 transition-colors">
@@ -943,7 +989,10 @@ function ModalPagar({ cuotas, monedas, saldoPendiente, onConfirm, onClose, loadi
             <label className="text-xs font-semibold cursor-pointer text-amber-600 dark:text-amber-400 hover:underline">
               {comprobanteFile ? 'Cambiar' : '+ Tomar foto / subir'}
               <input type="file" accept="image/*" capture="environment" className="hidden"
-                onChange={e => setComprobanteFile(e.target.files?.[0] ?? null)} />
+                onChange={async e => {
+                  const f = e.target.files?.[0];
+                  setComprobanteFile(f ? await comprimirImagen(f) : null);
+                }} />
             </label>
           </div>
         </div>
@@ -1445,6 +1494,10 @@ export default function CompraDetalle() {
                 onSubir={async (id, file) => {
                   const { data } = await comprasService.subirFacturaImagen(id, file);
                   setData(prev => ({ ...prev, compra: { ...prev.compra, factura_imagen_url: data.factura_imagen_url } }));
+                }}
+                onEliminar={async (id) => {
+                  await comprasService.eliminarFacturaImagen(id);
+                  setData(prev => ({ ...prev, compra: { ...prev.compra, factura_imagen_url: null } }));
                 }}
               />
             </div>
