@@ -8,11 +8,13 @@ export default defineConfig({
     react(),
     tailwindcss(),
     VitePWA({
-      registerType: 'autoUpdate',
-      // Registramos el service worker a mano en main.jsx (virtual:pwa-register)
-      // para poder forzar la recarga automática cuando hay una versión nueva,
-      // en vez de dejar que el usuario se quede con la app vieja hasta que
-      // haga un hard refresh por su cuenta.
+      // 'prompt' (no 'autoUpdate'): la versión nueva queda esperando y la app
+      // avisa, en vez de recargar la página sola. Con autoUpdate la recarga
+      // podía caer justo mientras alguien cargaba una compra o una venta y se
+      // perdía lo escrito. Ahora aparece el botón flotante "Actualizar versión"
+      // (ver src/components/BotonActualizar.jsx) y el usuario elige cuándo.
+      registerType: 'prompt',
+      // El service worker se registra a mano desde src/lib/swUpdate.js.
       injectRegister: false,
       includeAssets: ['logo.png'],
       manifest: {

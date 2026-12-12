@@ -6,6 +6,7 @@ import { EmpresaProvider } from './contexts/EmpresaContext';
 import { SidebarProvider, useSidebar } from './contexts/SidebarContext';
 import ProtectedRoute      from './components/ProtectedRoute';
 import Sidebar, { BotonAbrirSidebar } from './components/sidebar';
+import BotonActualizar   from './components/BotonActualizar';
 
 // ── Páginas públicas ─────────────────────────────────────────────────────
 import Login              from './pages/Login';
@@ -522,6 +523,8 @@ export default function App() {
               <Route path="*"  element={<NotFound />} />
 
             </Routes>
+            {/* Aparece solo cuando hay una versión nueva esperando */}
+            <BotonActualizar />
             </SidebarProvider>
             </EmpresaProvider>
           </AbilityProvider>
