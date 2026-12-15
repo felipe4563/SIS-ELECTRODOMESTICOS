@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { ventasService } from '../../services/ventas.service';
 import { cajaService } from '../../services/caja.service';
@@ -127,6 +127,26 @@ export default function Ventas() {
 
   const setF = (k, v) => setFiltros(p => ({ ...p, [k]: v }));
 
+  // ── Sucursales: chips de encendido/apagado, como en Stock Consolidado ──
+  //
+  // filtros.id_sucursal es la única fuente de verdad y viaja tal cual al
+  // backend: '' = todas (sin filtro), '1,3' = esas dos, '0' = ninguna.
+  // El conjunto de chips encendidos se deriva de ahí.
+  const sucursalesSel = useMemo(() => {
+    if (filtros.id_sucursal === '')  return new Set(sucursales.map(s => s.id_sucursal));
+    if (filtros.id_sucursal === '0') return new Set();
+    return new Set(filtros.id_sucursal.split(',').map(Number));
+  }, [filtros.id_sucursal, sucursales]);
+
+  const toggleSucursal = (id) => {
+    const next = new Set(sucursalesSel);
+    if (next.has(id)) next.delete(id); else next.add(id);
+    if (next.size === sucursales.length) return setF('id_sucursal', '');   // todas
+    setF('id_sucursal', next.size ? [...next].join(',') : '0');            // '0' = ninguna
+  };
+
+  const sinSucursales = filtros.id_sucursal === '0';
+
   const inputCls = 'w-full px-3 py-2 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-sm text-zinc-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-yellow-400 transition-shadow';
 
   const totalMonto = ventas.reduce((s, v) => s + Number(v.total ?? 0), 0);
@@ -141,6 +161,46 @@ export default function Ventas() {
         <div>
           <h1 className="text-2xl font-bold text-zinc-900 dark:text-white tracking-tight">Ventas</h1>
           <p className="text-sm text-zinc-500 dark:text-zinc-400 mt-0.5">Gestión de ventas por menor y por mayor</p>
+
+          {/* Sucursales — chips para elegir de cuáles se listan las ventas */}
+          {puedeVerTodas && sucursales.length > 0 && (
+            <div className="flex flex-wrap items-center gap-1.5 mt-2">
+              {sucursales.map(s => {
+                const activa = sucursalesSel.has(s.id_sucursal);
+                return (
+                  <button
+                    key={s.id_sucursal}
+                    type="button"
+                    role="switch"
+                    aria-checked={activa}
+                    onClick={() => toggleSucursal(s.id_sucursal)}
+                    title={activa ? 'Ocultar las ventas de esta sucursal' : 'Mostrar las ventas de esta sucursal'}
+                    className={`inline-flex items-center gap-1.5 pl-1 pr-2.5 py-1 rounded-full text-[11px] font-semibold border transition-colors ${
+                      activa
+                        ? 'bg-amber-100 dark:bg-amber-900/30 text-amber-700 dark:text-amber-400 border-amber-200 dark:border-amber-800'
+                        : 'bg-zinc-100 dark:bg-zinc-800 text-zinc-400 dark:text-zinc-500 border-zinc-200 dark:border-zinc-700'
+                    }`}
+                  >
+                    <span className={`relative inline-flex items-center w-6 h-3.5 rounded-full shrink-0 transition-colors ${
+                      activa ? 'bg-amber-500 dark:bg-amber-400' : 'bg-zinc-300 dark:bg-zinc-600'
+                    }`}>
+                      <span className={`absolute top-0.5 w-2.5 h-2.5 rounded-full bg-white shadow transition-transform ${
+                        activa ? 'translate-x-[13px]' : 'translate-x-0.5'
+                      }`} />
+                    </span>
+                    {s.nombre}
+                  </button>
+                );
+              })}
+              {sucursales.length > 1 && (
+                <span className="inline-flex items-center gap-1.5 text-[11px] text-zinc-400 dark:text-zinc-500 ml-1">
+                  <button type="button" onClick={() => setF('id_sucursal', '')} className="hover:underline hover:text-zinc-600 dark:hover:text-zinc-300">Todas</button>
+                  ·
+                  <button type="button" onClick={() => setF('id_sucursal', '0')} className="hover:underline hover:text-zinc-600 dark:hover:text-zinc-300">Ninguna</button>
+                </span>
+              )}
+            </div>
+          )}
         </div>
         {puedeCrear && (
           <button
@@ -204,7 +264,8 @@ export default function Ventas() {
           ))}
         </div>
 
-        <div className={`grid grid-cols-1 sm:grid-cols-2 gap-3 ${puedeVerTodas ? 'md:grid-cols-5' : 'md:grid-cols-4'}`}>
+        {/* La sucursal se elige con los chips de la cabecera, no acá */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-3">
           <div className="flex p-1 bg-zinc-100 dark:bg-zinc-800 rounded-xl gap-1">
             {[
               { v: '',      label: 'Menor y mayor' },
@@ -233,16 +294,6 @@ export default function Ventas() {
             <label className="absolute -top-2 left-3 text-[10px] font-semibold text-zinc-400 bg-white dark:bg-zinc-900 px-1 uppercase tracking-wide">Hasta</label>
             <input type="date" value={filtros.fecha_hasta} onChange={e => setF('fecha_hasta', e.target.value)} className={inputCls} />
           </div>
-
-          {puedeVerTodas && (
-            <div className="relative">
-              <label className="absolute -top-2 left-3 text-[10px] font-semibold text-zinc-400 bg-white dark:bg-zinc-900 px-1 uppercase tracking-wide">Sucursal</label>
-              <select value={filtros.id_sucursal} onChange={e => setF('id_sucursal', e.target.value)} className={inputCls}>
-                <option value="">Todas las sucursales</option>
-                {sucursales.map(s => <option key={s.id_sucursal} value={s.id_sucursal}>{s.nombre}</option>)}
-              </select>
-            </div>
-          )}
 
           <div className="flex gap-2">
             <div className="relative flex-1">
@@ -274,8 +325,16 @@ export default function Ventas() {
         ) : ventas.length === 0 ? (
           <div className="flex flex-col items-center justify-center py-24 gap-2 text-zinc-400">
             <Ic id="empty" size={40} className="text-zinc-300 dark:text-zinc-700" />
-            <p className="text-sm font-medium">Sin ventas para estos filtros</p>
-            <p className="text-xs">Ajustá el rango de fechas o los filtros</p>
+            <p className="text-sm font-medium">
+              {sinSucursales ? 'No hay ninguna sucursal encendida' : 'Sin ventas para estos filtros'}
+            </p>
+            {sinSucursales ? (
+              <button onClick={() => setF('id_sucursal', '')} className="text-xs font-semibold text-yellow-600 dark:text-yellow-400 hover:underline">
+                Encender todas las sucursales
+              </button>
+            ) : (
+              <p className="text-xs">Ajustá el rango de fechas o los filtros</p>
+            )}
           </div>
         ) : (
           <>

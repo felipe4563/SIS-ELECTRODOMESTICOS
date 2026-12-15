@@ -424,7 +424,20 @@ const getVentas = async (req, res) => {
     if (estado)      { conds.push('v.estado = ?');                         vals.push(estado); }
     if (tipo_venta)  { conds.push('v.tipo_venta = ?');                     vals.push(tipo_venta); }
     if (id_cliente)  { conds.push('v.id_cliente = ?');                     vals.push(id_cliente); }
-    if (verTodas && id_sucursal) { conds.push('v.id_sucursal = ?');        vals.push(id_sucursal); }
+    // id_sucursal acepta una o varias, separadas por coma ("3" o "1,3,7"),
+    // porque el listado filtra con chips de encendido/apagado por sucursal.
+    if (verTodas && id_sucursal) {
+      const ids = String(id_sucursal).split(',')
+        .map(n => Number(n.trim()))
+        .filter(n => Number.isInteger(n) && n > 0);
+      if (ids.length) {
+        conds.push(`v.id_sucursal IN (${ids.map(() => '?').join(',')})`);
+        vals.push(...ids);
+      } else {
+        // Pidió explícitamente una lista vacía (apagó todas las sucursales).
+        conds.push('1 = 0');
+      }
+    }
     if (verTodas && id_vendedor) { conds.push('v.id_vendedor = ?');        vals.push(id_vendedor); }
     if (fecha_desde) { conds.push('DATE(v.fecha) >= ?');                   vals.push(fecha_desde); }
     if (fecha_hasta) { conds.push('DATE(v.fecha) <= ?');                   vals.push(fecha_hasta); }
