@@ -6,6 +6,7 @@ export const ventasService = {
   preview:  (id)             => api.get(`/ventas/${id}/preview`),
   create:   (data)           => api.post('/ventas', data),
   update:   (id, data)       => api.put(`/ventas/${id}`, data),
+  actualizarObservaciones: (id, observaciones) => api.put(`/ventas/${id}/observaciones`, { observaciones }),
   emitir:   (id, data)       => api.post(`/ventas/${id}/emitir`, data),
   cobrar:   (id, data)       => api.post(`/ventas/${id}/cobrar`, data),
   anular:   (id, data)       => api.post(`/ventas/${id}/anular`, data),

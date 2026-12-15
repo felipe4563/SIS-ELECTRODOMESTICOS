@@ -900,6 +900,41 @@ async function generarCuotasVenta(id_venta, total, dias_credito, num_cuotas) {
   }
 }
 
+// ── Actualizar solo las observaciones ────────────────────────────────────────
+//
+// Van aparte de updateVenta porque esa ruta solo deja tocar borradores y pide
+// la venta entera. Las observaciones son una nota de texto que sale impresa en
+// el recibo, así que hace falta poder escribirla o corregirla también después
+// de emitir la venta, sin reabrir el documento.
+
+const MAX_OBSERVACIONES = 2000;
+
+const actualizarObservaciones = async (req, res) => {
+  try {
+    const { id } = req.params;
+    const { observaciones } = req.body;
+
+    if (observaciones !== null && observaciones !== undefined && typeof observaciones !== 'string') {
+      return res.status(400).json({ mensaje: 'Las observaciones deben ser texto' });
+    }
+    const texto = (observaciones ?? '').trim();
+    if (texto.length > MAX_OBSERVACIONES) {
+      return res.status(400).json({ mensaje: `Las observaciones no pueden pasar de ${MAX_OBSERVACIONES} caracteres` });
+    }
+
+    const [upd] = await db.promise().query(
+      `UPDATE ventas SET observaciones = ? WHERE id_venta = ?`, [texto || null, id]
+    );
+    if (!upd.affectedRows) return res.status(404).json({ mensaje: 'Venta no encontrada' });
+
+    await auditLog(req.user.id_usuario, 'ventas', id, 'UPDATE', getIp(req));
+    res.json({ observaciones: texto || null });
+  } catch (err) {
+    console.error('[actualizarObservaciones]', err);
+    res.status(500).json({ mensaje: 'Error al guardar las observaciones' });
+  }
+};
+
 const emitirVenta = async (req, res) => {
   try {
     const { id } = req.params;
@@ -1917,7 +1952,7 @@ const subirImagenSerie = async (req, res) => {
 module.exports = {
   getVentas, getVenta, getPreview,
   getFormData, getStockDeposito,
-  createVenta, updateVenta, emitirVenta,
+  createVenta, updateVenta, actualizarObservaciones, emitirVenta,
   registrarCobro, anularCobro,
   anularVenta,
   crearDevolucion, aprobarDevolucion, rechazarDevolucion,

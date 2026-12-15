@@ -46,6 +46,9 @@ router.post('/',   authMiddleware, puedeCrearVenta,                             
 router.get('/stock-deposito/:id_deposito', authMiddleware, puedeCrearVenta, ctrl.getStockDeposito);
 router.get('/:id', authMiddleware, puedeVerVentas,                              ctrl.getVenta);
 router.put('/:id', authMiddleware, checkPermission('editar_borrador', 'ventas'), ctrl.updateVenta);
+// Nota de texto que sale impresa en el recibo: se puede corregir también
+// después de emitir, por eso alcanza con poder ver la venta.
+router.put('/:id/observaciones', authMiddleware, puedeVerVentas, ctrl.actualizarObservaciones);
 
 router.get('/:id/preview', authMiddleware, puedeVerVentas, ctrl.getPreview);
 router.post('/:id/emitir',   authMiddleware, checkPermission('emitir',          'ventas'), ctrl.emitirVenta);

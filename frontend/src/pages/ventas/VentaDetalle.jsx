@@ -71,6 +71,78 @@ function Modal({ titulo, onClose, children }) {
 const inputCls = 'w-full px-3 py-2 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-sm text-zinc-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-yellow-400';
 const labelCls = 'block text-[11px] font-semibold uppercase tracking-wide text-zinc-400 dark:text-zinc-500 mb-1';
 
+// ── Observaciones de la venta ────────────────────────────────────────────────
+//
+// Es la nota de texto libre que sale impresa en el recibo. Se edita desde acá
+// y no solo en el formulario, porque el formulario únicamente deja tocar
+// borradores y la nota suele escribirse o corregirse con la venta ya emitida.
+function ObservacionesCard({ id, valor, onGuardado }) {
+  const [editando,  setEditando]  = useState(false);
+  const [texto,     setTexto]     = useState(valor ?? '');
+  const [guardando, setGuardando] = useState(false);
+  const [err,       setErr]       = useState('');
+
+  const abrir = () => { setTexto(valor ?? ''); setErr(''); setEditando(true); };
+
+  const guardar = async () => {
+    setGuardando(true); setErr('');
+    try {
+      const { data } = await ventasService.actualizarObservaciones(id, texto);
+      onGuardado(data.observaciones);
+      setEditando(false);
+    } catch (e) {
+      setErr(e?.response?.data?.mensaje ?? 'No se pudieron guardar las observaciones');
+    } finally {
+      setGuardando(false);
+    }
+  };
+
+  return (
+    <SectionCard title="Observaciones">
+      <div className="px-5 py-4">
+        {editando ? (
+          <>
+            <textarea
+              value={texto}
+              onChange={e => setTexto(e.target.value)}
+              rows={3}
+              maxLength={2000}
+              autoFocus
+              disabled={guardando}
+              placeholder="Ej: 16/11/2026 C-N°2396"
+              className={`${inputCls} resize-y`}
+            />
+            <div className="flex items-center gap-2 mt-2">
+              <button onClick={guardar} disabled={guardando}
+                className="px-3 py-1.5 rounded-xl bg-yellow-400 hover:bg-yellow-500 text-zinc-900 text-xs font-semibold disabled:opacity-50 transition-colors">
+                {guardando ? 'Guardando…' : 'Guardar'}
+              </button>
+              <button onClick={() => setEditando(false)} disabled={guardando}
+                className="px-3 py-1.5 rounded-xl border border-zinc-200 dark:border-zinc-700 text-zinc-600 dark:text-zinc-300 text-xs font-semibold disabled:opacity-50 hover:bg-zinc-50 dark:hover:bg-zinc-800 transition-colors">
+                Cancelar
+              </button>
+              <span className="text-[11px] text-zinc-400 dark:text-zinc-500 ml-auto">Se imprimen en el recibo</span>
+            </div>
+            {err && <p className="text-xs text-red-500 mt-2">{err}</p>}
+          </>
+        ) : (
+          <div className="flex items-start gap-3">
+            <p className={`text-sm flex-1 whitespace-pre-wrap ${valor
+              ? 'text-zinc-700 dark:text-zinc-300'
+              : 'text-zinc-400 dark:text-zinc-500 italic'}`}>
+              {valor || 'Sin observaciones'}
+            </p>
+            <button onClick={abrir}
+              className="text-xs font-semibold text-yellow-600 dark:text-yellow-400 hover:underline shrink-0">
+              {valor ? 'Editar' : '+ Agregar'}
+            </button>
+          </div>
+        )}
+      </div>
+    </SectionCard>
+  );
+}
+
 export default function VentaDetalle() {
   const { id }    = useParams();
   const navigate  = useNavigate();
@@ -446,6 +518,13 @@ export default function VentaDetalle() {
           ))}
         </div>
       </SectionCard>
+
+      {/* ── Observaciones (salen impresas en el recibo) ── */}
+      <ObservacionesCard
+        id={venta.id_venta}
+        valor={venta.observaciones}
+        onGuardado={nuevas => setVenta(v => ({ ...v, observaciones: nuevas }))}
+      />
 
       {venta.motivo_anulacion && (
         <div className="bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded-2xl px-4 py-3">
