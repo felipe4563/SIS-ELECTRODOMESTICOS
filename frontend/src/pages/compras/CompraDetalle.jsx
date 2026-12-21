@@ -19,6 +19,26 @@ const fmtFecha = s => s ? new Date(s).toLocaleDateString('es-BO') : '—';
 const fmtDT    = s => s ? new Date(s).toLocaleString('es-BO', { dateStyle: 'short', timeStyle: 'short' }) : '—';
 const fmtMonto = n => Number(n ?? 0).toLocaleString('es-BO', { minimumFractionDigits: 2 });
 const fmtNum   = n => Number(n ?? 0).toLocaleString('es-BO', { minimumFractionDigits: 0, maximumFractionDigits: 4 });
+// Las columnas DATE llegan serializadas como ISO en UTC ("2026-11-12T04:00:00.000Z"),
+// así que para rellenar un <input type="date"> hay que leer el día en hora local,
+// no cortar la cadena: cortarla adelanta o atrasa un día según el huso.
+const aISODate = s => {
+  if (!s) return '';
+  // El backend también devuelve la fecha ya en "YYYY-MM-DD" (respuesta de
+  // guardado). Pasarla por new Date() la leería como UTC medianoche y en
+  // Bolivia (UTC-4) restaría un día, así que se devuelve tal cual.
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+  const d = new Date(s);
+  if (Number.isNaN(d.getTime())) return '';
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+};
+// Para una fecha que ya es "YYYY-MM-DD": new Date() la interpretaría como UTC
+// medianoche y en Bolivia (UTC-4) mostraría el día anterior.
+const fmtFechaISO = iso => {
+  if (!iso) return '—';
+  const [y, m, d] = iso.split('-');
+  return `${Number(d)}/${Number(m)}/${y}`;
+};
 const specLinea = d => [d.marca_nombre && `Marca: ${d.marca_nombre}`, d.modelo && `Mod: ${d.modelo}`, d.color && `Color: ${d.color}`, d.capacidad && `Cap: ${d.capacidad}`].filter(Boolean).join('  ·  ');
 
 const ESTADO_BADGE = {
@@ -209,6 +229,75 @@ function FacturaImagenUpload({ id, url, editable, onSubir, onEliminar }) {
       {editable && <p className="text-[10px] text-zinc-400 dark:text-zinc-500 mt-1">JPG, PNG o WEBP · se comprime al subir (máx. 10 MB)</p>}
       {err && <p className="text-xs text-red-500 mt-1">{err}</p>}
     </div>
+  );
+}
+
+// ── Fecha de llegada de lo que falta de una línea ─────────────────────────────
+// Cada producto de una compra puede llegar en una fecha distinta, e incluso un
+// mismo producto puede quedar con unidades pendientes después de una recepción
+// parcial. Esta celda es la que deja anotar cuándo llega ese pendiente.
+function FechaLlegadaCell({ idCompra, idDetalle, valor, pendiente, editable, onGuardado, compact = false }) {
+  const [editando, setEditando] = useState(false);
+  const [draft,    setDraft]    = useState(aISODate(valor));
+  const [guardando, setGuardando] = useState(false);
+  const [err,      setErr]      = useState('');
+
+  // Lo ya recibido por completo no tiene nada que esperar.
+  if (pendiente <= 0) return <span className="text-zinc-300 dark:text-zinc-600">—</span>;
+
+  const abrir = () => { setDraft(aISODate(valor)); setErr(''); setEditando(true); };
+
+  const guardar = async () => {
+    setGuardando(true);
+    setErr('');
+    try {
+      const { data } = await comprasService.actualizarFechaLlegadaDetalle(idCompra, idDetalle, draft || null);
+      onGuardado(idDetalle, data.fecha_estim_llegada);
+      setEditando(false);
+    } catch (e) {
+      setErr(e?.response?.data?.error ?? 'No se pudo guardar la fecha');
+    } finally {
+      setGuardando(false);
+    }
+  };
+
+  if (editando) {
+    return (
+      <div className="flex flex-col gap-1">
+        <div className="flex items-center gap-1">
+          <input type="date" value={draft} disabled={guardando}
+            onChange={e => setDraft(e.target.value)}
+            className="px-2 py-1 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-xs focus:outline-none focus:ring-2 focus:ring-amber-400 text-zinc-900 dark:text-white" />
+          <button onClick={guardar} disabled={guardando} title="Guardar"
+            className="px-2 py-1 rounded-lg bg-amber-400 hover:bg-amber-500 text-zinc-900 text-xs font-semibold disabled:opacity-50 transition-colors">
+            {guardando ? '…' : '✓'}
+          </button>
+          <button onClick={() => { setEditando(false); setErr(''); }} disabled={guardando} title="Cancelar"
+            className="px-2 py-1 rounded-lg border border-zinc-200 dark:border-zinc-700 text-zinc-500 text-xs hover:bg-zinc-50 dark:hover:bg-zinc-800 disabled:opacity-50 transition-colors">
+            ✕
+          </button>
+        </div>
+        {err && <p className="text-[10px] text-red-500">{err}</p>}
+      </div>
+    );
+  }
+
+  // Una fecha prometida que ya pasó y sigue pendiente es justamente lo que el
+  // encargado necesita ver de un vistazo.
+  const iso = aISODate(valor);
+  const atrasada = iso && iso < hoyLocal();
+  const texto = iso ? fmtFechaISO(iso) : (editable ? '+ Fecha' : 'Sin fecha');
+  const color = !iso ? 'text-zinc-400 dark:text-zinc-500'
+    : atrasada ? 'text-red-500 dark:text-red-400 font-semibold'
+    : 'text-zinc-700 dark:text-zinc-300';
+
+  if (!editable) return <span className={`${color} ${compact ? 'text-xs' : ''}`}>{texto}</span>;
+
+  return (
+    <button onClick={abrir} title="Cambiar la fecha de llegada"
+      className={`${color} ${compact ? 'text-xs' : ''} hover:underline decoration-dotted underline-offset-2 transition-colors`}>
+      {texto}{atrasada && ' ⚠'}
+    </button>
   );
 }
 
@@ -798,7 +887,7 @@ function ModalCondicionPago({ compra, onConfirm, onClose, loading, error, onCred
 }
 
 // ── Modal Recibir ─────────────────────────────────────────────────────────────
-function ModalRecibir({ detalle, depositos, idDepositoSugerido, onConfirm, onClose, loading, error }) {
+function ModalRecibir({ detalle, depositos, idDepositoSugerido, fechaPedido, onConfirm, onClose, loading, error }) {
   const pendientes = detalle.filter(d => Number(d.cantidad_recibida) < Number(d.cantidad));
   const [recs, setRecs] = useState(() =>
     pendientes.map(d => ({
@@ -811,6 +900,10 @@ function ModalRecibir({ detalle, depositos, idDepositoSugerido, onConfirm, onClo
   );
   const [obs, setObs] = useState('');
   const [idDeposito, setIdDeposito] = useState(idDepositoSugerido ? String(idDepositoSugerido) : '');
+  // La llegada suele registrarse uno o dos días después, así que la fecha es
+  // editable: hoy por defecto, nunca futura ni anterior al pedido.
+  const HOY = hoyLocal();
+  const [fecha, setFecha] = useState(HOY);
 
   const setRec    = (idx, val) => setRecs(prev => prev.map((r, i) => i === idx ? { ...r, cantidad_recibida: val } : r));
   const setBarras = (idx, val) => setRecs(prev => prev.map((r, i) => i === idx ? { ...r, codigo_barras: val }   : r));
@@ -864,6 +957,14 @@ function ModalRecibir({ detalle, depositos, idDepositoSugerido, onConfirm, onClo
           </div>
         )}
         <div>
+          <label className={labelCls}>Fecha de la recepción</label>
+          <input type="date" value={fecha} max={HOY} min={fechaPedido || undefined}
+            onChange={e => setFecha(e.target.value)} className={fieldCls} />
+          <p className="text-[10px] text-zinc-400 dark:text-zinc-500 mt-1">
+            Cambiala si la mercadería llegó un día anterior
+          </p>
+        </div>
+        <div>
           <label className={labelCls}>Depósito destino de esta recepción</label>
           <select value={idDeposito} onChange={e => setIdDeposito(e.target.value)} className={fieldCls}>
             <option value="">— Seleccionar —</option>
@@ -887,6 +988,7 @@ function ModalRecibir({ detalle, depositos, idDepositoSugerido, onConfirm, onClo
           <button
             onClick={() => onConfirm({
               id_deposito: idDeposito,
+              fecha,
               recepciones: recs.map(({ id_detalle, cantidad_recibida }) => ({ id_detalle, cantidad_recibida })),
               observaciones: obs,
               codigos_barras: recs
@@ -1096,6 +1198,13 @@ export default function CompraDetalle() {
     }).catch(() => {});
   }, []); // eslint-disable-line
 
+  const fechaLlegadaGuardada = (idDetalle, fecha) => {
+    setData(prev => ({
+      ...prev,
+      detalle: prev.detalle.map(d => d.id_detalle === idDetalle ? { ...d, fecha_estim_llegada: fecha } : d),
+    }));
+  };
+
   const subirImagenDetalle = async (idCompra, idDetalle, file) => {
     const { data: res } = await comprasService.subirImagenDetalle(idCompra, idDetalle, file);
     setData(prev => ({
@@ -1203,6 +1312,25 @@ export default function CompraDetalle() {
   const puedeImprimir      = puede('imprimir',           'compras');
   const puedeEditarFactura = (puede('editar_pre_pedido', 'compras') || puede('recibir', 'compras') || puede('recibir_parcial', 'compras'))
     && compra.estado !== 'ANULADO';
+  // Mismos permisos que la factura, pero una compra ya RECIBIDA no tiene nada
+  // pendiente que programar (el backend también lo rechaza).
+  const puedeEditarFechaLlegada = puedeEditarFactura && compra.estado !== 'RECIBIDO';
+
+  // El encabezado resume lo que falta: la fecha más próxima entre los ítems que
+  // todavía tienen pendiente. Si ninguno tiene fecha propia, cae a la del pedido.
+  // Cuando quedan varias fechas distintas se avisa, para que nadie lea esa
+  // única fecha como si fuera la de toda la compra.
+  const fechasPendientes = [...new Set(
+    detalle
+      .filter(d => Number(d.cantidad) - Number(d.cantidad_recibida) > 0 && d.fecha_estim_llegada)
+      .map(d => aISODate(d.fecha_estim_llegada))
+      .filter(Boolean)
+  )].sort();
+  const etiquetaProximaLlegada = fechasPendientes.length === 0
+    ? fmtFecha(compra.fecha_estim_llegada)
+    : fechasPendientes.length === 1
+      ? fmtFechaISO(fechasPendientes[0])
+      : `${fmtFechaISO(fechasPendientes[0])} (+${fechasPendientes.length - 1} fecha${fechasPendientes.length > 2 ? 's' : ''} más)`;
 
   const etiquetasDisponibles = detalle.filter(d => d.codigo_interno);
 
@@ -1291,6 +1419,7 @@ export default function CompraDetalle() {
       )}
       {modal === 'recibir' && (
         <ModalRecibir detalle={detalle} depositos={depositos} idDepositoSugerido={compra.id_deposito_destino}
+          fechaPedido={aISODate(compra.fecha_pedido)}
           loading={saving} error={modalErr}
           onClose={closeModal} onConfirm={handleRecibir} />
       )}
@@ -1457,7 +1586,7 @@ export default function CompraDetalle() {
                 ['Moneda',         `${compra.moneda_codigo} (TC: ${compra.tipo_cambio})`],
                 ['Procedencia',    compra.procedencia || '—'],
                 ['Fecha pedido',   fmtFecha(compra.fecha_pedido)],
-                ['Est. llegada',   fmtFecha(compra.fecha_estim_llegada)],
+                ['Est. llegada',   etiquetaProximaLlegada],
                 ['Fecha recep.',   fmtFecha(compra.fecha_recepcion)],
                 ['Creado por',     `${compra.crea_nombres} ${compra.crea_apellidos}`],
               ].map(([label, value]) => (
@@ -1576,7 +1705,7 @@ export default function CompraDetalle() {
               <table className="w-full text-sm">
                 <thead>
                   <tr className="border-b border-zinc-100 dark:border-zinc-800">
-                    {['Producto', 'Foto', 'Cant. pedida', 'Cant. recibida', 'Pendiente',
+                    {['Producto', 'Foto', 'Cant. pedida', 'Cant. recibida', 'Pendiente', 'Llega',
                       ...(puedeVerCostos ? ['Precio unit.', 'Subtotal'] : [])
                     ].map(h => (
                       <th key={h} className={`${thCls} ${h === 'Foto' ? 'text-center w-20' : ''}`}>{h}</th>
@@ -1627,6 +1756,16 @@ export default function CompraDetalle() {
                           <span className={pendiente > 0 ? 'text-orange-500 dark:text-orange-400 font-semibold' : 'text-zinc-300 dark:text-zinc-600'}>
                             {fmtNum(pendiente)}
                           </span>
+                        </td>
+                        <td className="px-4 py-3 whitespace-nowrap">
+                          <FechaLlegadaCell
+                            idCompra={compra.id_compra}
+                            idDetalle={d.id_detalle}
+                            valor={d.fecha_estim_llegada}
+                            pendiente={pendiente}
+                            editable={puedeEditarFechaLlegada}
+                            onGuardado={fechaLlegadaGuardada}
+                          />
                         </td>
                         {puedeVerCostos && (
                           <>
@@ -1691,6 +1830,18 @@ export default function CompraDetalle() {
                         <p className={`font-mono font-semibold ${pendiente > 0 ? 'text-orange-500 dark:text-orange-400' : 'text-zinc-300 dark:text-zinc-600'}`}>
                           {fmtNum(pendiente)}
                         </p>
+                      </div>
+                      <div>
+                        <p className="text-zinc-400 mb-0.5">Llega</p>
+                        <FechaLlegadaCell
+                          compact
+                          idCompra={compra.id_compra}
+                          idDetalle={d.id_detalle}
+                          valor={d.fecha_estim_llegada}
+                          pendiente={pendiente}
+                          editable={puedeEditarFechaLlegada}
+                          onGuardado={fechaLlegadaGuardada}
+                        />
                       </div>
                       {puedeVerCostos && (
                         <div>

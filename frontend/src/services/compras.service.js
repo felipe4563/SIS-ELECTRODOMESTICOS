@@ -15,6 +15,8 @@ export const comprasService = {
     });
   },
   eliminarFacturaImagen: (id) => api.delete(`/compras/${id}/factura-imagen`),
+  actualizarFechaLlegadaDetalle: (id, idDetalle, fecha_estim_llegada) =>
+    api.put(`/compras/${id}/detalle/${idDetalle}/fecha-llegada`, { fecha_estim_llegada }),
   subirImagenDetalle: (id, idDetalle, file) => {
     const form = new FormData();
     form.append('imagen', file);

@@ -731,7 +731,7 @@ const actualizarCondicionPago = async (req, res) => {
 const recibirMercaderia = async (req, res) => {
   try {
     const { id } = req.params;
-    const { recepciones, observaciones, codigos_barras, id_deposito } = req.body;
+    const { recepciones, observaciones, codigos_barras, id_deposito, fecha } = req.body;
 
     if (!Array.isArray(recepciones) || !recepciones.length)
       return res.status(400).json({ error: 'Debe indicar las cantidades recibidas' });
@@ -749,6 +749,29 @@ const recibirMercaderia = async (req, res) => {
     if (!comp) return res.status(404).json({ error: 'Compra no encontrada' });
     if (!['POR_LLEGAR', 'PARCIAL'].includes(comp.estado))
       return res.status(409).json({ error: 'Solo se puede recibir en estado POR_LLEGAR o PARCIAL' });
+
+    // La mercadería suele registrarse uno o dos días después de que llegó, así
+    // que la fecha es editable. Sin fecha se usa el momento actual.
+    let fechaRecepcion = null;
+    if (fecha !== null && fecha !== undefined && String(fecha).trim() !== '') {
+      fechaRecepcion = String(fecha).trim();
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(fechaRecepcion) || Number.isNaN(Date.parse(fechaRecepcion))) {
+        return res.status(400).json({ error: 'La fecha de recepción no es válida' });
+      }
+      const [[{ hoy }]] = await db.promise().query(`SELECT CURDATE() AS hoy`);
+      const hoyStr = hoy instanceof Date ? hoy.toISOString().slice(0, 10) : String(hoy).slice(0, 10);
+      if (fechaRecepcion > hoyStr) {
+        return res.status(400).json({ error: 'La fecha de recepción no puede ser futura' });
+      }
+      const pedidoStr = comp.fecha_pedido instanceof Date
+        ? comp.fecha_pedido.toISOString().slice(0, 10)
+        : String(comp.fecha_pedido).slice(0, 10);
+      if (fechaRecepcion < pedidoStr) {
+        return res.status(400).json({
+          error: `La fecha de recepción no puede ser anterior a la fecha del pedido (${pedidoStr})`,
+        });
+      }
+    }
 
     const puedeTotal   = req.ability?.can('recibir', 'compras') ?? false;
     const puedeParcial = req.ability?.can('recibir_parcial', 'compras') ?? false;
@@ -778,8 +801,11 @@ const recibirMercaderia = async (req, res) => {
     }
 
     const [recepcionRes] = await db.promise().query(
-      `INSERT INTO compra_recepciones (id_compra, id_usuario, observaciones, id_deposito) VALUES (?,?,?,?)`,
-      [id, req.user.id_usuario, observaciones || null, id_deposito]
+      // Para una fecha pasada se conserva la hora actual: así dos recepciones
+      // del mismo día siguen ordenándose en el orden en que se registraron.
+      `INSERT INTO compra_recepciones (id_compra, id_usuario, observaciones, id_deposito, fecha)
+       VALUES (?,?,?,?, COALESCE(CONCAT(?, ' ', CURTIME()), NOW()))`,
+      [id, req.user.id_usuario, observaciones || null, id_deposito, fechaRecepcion]
     );
     const id_recepcion = recepcionRes.insertId;
 
@@ -849,8 +875,11 @@ const recibirMercaderia = async (req, res) => {
            (id_producto, id_deposito, id_tipo_movimiento, fecha, cantidad, costo_unitario,
             saldo_cantidad, saldo_costo,
             documento_tipo, documento_id, documento_numero, id_usuario, observaciones)
-         VALUES (?,?,?,NOW(), ?,?, ?,?, 'COMPRA',?,?,?,?)`,
+         VALUES (?,?,?, COALESCE(CONCAT(?, ' ', CURTIME()), NOW()), ?,?, ?,?, 'COMPRA',?,?,?,?)`,
+        // El movimiento de inventario lleva la fecha de la recepción, no la del
+        // momento en que se registra: si no, el kardex contradice al documento.
         [detalle.id_producto, id_deposito, tipoMov.id_tipo_movimiento,
+         fechaRecepcion,
          cantReal, costoNuevo,
          stockNuevo.cantidad,
          +(Number(stockNuevo.cantidad) * Number(stockNuevo.costo_promedio)).toFixed(4),
@@ -878,9 +907,9 @@ const recibirMercaderia = async (req, res) => {
     const nuevoEstado = allDone ? 'RECIBIDO' : 'PARCIAL';
 
     await db.promise().query(
-      `UPDATE compras SET estado=?, fecha_recepcion=CURDATE(), id_usuario_recibe=?
+      `UPDATE compras SET estado=?, fecha_recepcion=COALESCE(?, CURDATE()), id_usuario_recibe=?
        WHERE id_compra = ?`,
-      [nuevoEstado, req.user.id_usuario, id]
+      [nuevoEstado, fechaRecepcion, req.user.id_usuario, id]
     );
 
     // Actualizar saldo del proveedor si la compra es a crédito
@@ -1147,6 +1176,51 @@ const subirImagenDetalle = async (req, res) => {
   }
 };
 
+// ── Fecha estimada de llegada de un ítem ──────────────────────────────────────
+
+// Una compra puede traer varios productos que llegan en fechas distintas, e
+// incluso un mismo ítem puede quedar con unidades pendientes después de una
+// recepción parcial. El encabezado sólo tiene una fecha para todo el pedido,
+// así que la fecha real de lo que falta se guarda por línea.
+const actualizarFechaLlegadaDetalle = async (req, res) => {
+  try {
+    const { id, idDetalle } = req.params;
+    const cruda = req.body?.fecha_estim_llegada;
+
+    // Vacío / null borra la fecha: el usuario no sabe todavía cuándo llega.
+    let fecha = null;
+    if (cruda !== null && cruda !== undefined && String(cruda).trim() !== '') {
+      fecha = String(cruda).trim();
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(fecha) || Number.isNaN(Date.parse(fecha))) {
+        return res.status(400).json({ error: 'La fecha de llegada no es válida' });
+      }
+    }
+
+    const [[detalle]] = await db.promise().query(
+      `SELECT cd.id_detalle, c.estado
+         FROM compra_detalle cd
+         JOIN compras c ON c.id_compra = cd.id_compra
+        WHERE cd.id_detalle = ? AND cd.id_compra = ?`, [idDetalle, id]
+    );
+    if (!detalle) return res.status(404).json({ error: 'Línea de compra no encontrada' });
+    if (['RECIBIDO', 'ANULADO'].includes(detalle.estado)) {
+      return res.status(409).json({
+        error: `No se puede cambiar la fecha de llegada de una compra en estado ${detalle.estado}`,
+      });
+    }
+
+    await db.promise().query(
+      `UPDATE compra_detalle SET fecha_estim_llegada = ? WHERE id_detalle = ?`, [fecha, idDetalle]
+    );
+
+    await auditLog(req.user.id_usuario, 'compra_detalle', idDetalle, 'UPDATE', getIp(req));
+    res.json({ fecha_estim_llegada: fecha, mensaje: 'Fecha de llegada actualizada' });
+  } catch (err) {
+    console.error('[actualizarFechaLlegadaDetalle]', err);
+    res.status(500).json({ error: 'Error al actualizar la fecha de llegada' });
+  }
+};
+
 // ── Agregar número de serie + foto de una unidad recibida ─────────────────────
 
 // Una serie solo se puede renombrar o borrar desde la compra mientras sea una
@@ -1385,7 +1459,7 @@ const anularPago = async (req, res) => {
 module.exports = {
   getFormData,
   getCompras, getCompra,
-  createCompra, updateCompra, actualizarFacturaCompra, subirFacturaImagen, eliminarFacturaImagen, subirImagenDetalle,
+  createCompra, updateCompra, actualizarFacturaCompra, subirFacturaImagen, eliminarFacturaImagen, subirImagenDetalle, actualizarFechaLlegadaDetalle,
   agregarSerieDetalle, editarSerieDetalle, eliminarSerieDetalle,
   aprobarCompra, confirmarPedido, actualizarCondicionPago, recibirMercaderia, anularCompra,
   createPago, anularPago,

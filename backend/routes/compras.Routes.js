@@ -47,6 +47,8 @@ router.post('/:id/factura-imagen', authMiddleware, puedeEditarFactura,
 router.delete('/:id/factura-imagen', authMiddleware, puedeEditarFactura, ctrl.eliminarFacturaImagen);
 router.post('/:id/detalle/:idDetalle/imagen', authMiddleware, puedeEditarFactura,
   upload.single('imagen'), validateMagic(IMAGES_ONLY), ctrl.subirImagenDetalle);
+router.put('/:id/detalle/:idDetalle/fecha-llegada', authMiddleware, puedeEditarFactura,
+  ctrl.actualizarFechaLlegadaDetalle);
 router.post('/:id/detalle/:idDetalle/series', authMiddleware, puedeEditarFactura,
   upload.single('imagen'), validateMagic(IMAGES_ONLY), ctrl.agregarSerieDetalle);
 router.put('/:id/detalle/:idDetalle/series/:idSerie', authMiddleware, puedeEditarFactura,
