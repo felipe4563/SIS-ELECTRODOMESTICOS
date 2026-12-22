@@ -8,6 +8,27 @@ import { descargarTransferenciaPDF } from './TransferenciaImprimir';
 
 const fmtFecha = s => s ? new Date(s).toLocaleString('es-BO') : '—';
 const fmtCant  = n => Math.round(Number(n ?? 0)).toLocaleString('es-BO');
+
+// Fecha de hoy en hora local (no UTC): sirve de tope para el campo de fecha.
+const hoyLocal = () => {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+};
+// Normaliza a "YYYY-MM-DD". Las columnas DATE llegan como Date y se serializan
+// en UTC; pasarlas por new Date() en Bolivia (UTC-4) restaría un día. Cuando
+// ya viene como "YYYY-MM-DD" (respuesta del guardado) se devuelve tal cual.
+const aISODate = s => {
+  if (!s) return '';
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+  const d = new Date(s);
+  if (Number.isNaN(d.getTime())) return '';
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+};
+const fmtFechaISO = iso => {
+  if (!iso) return '—';
+  const [y, m, d] = iso.split('-');
+  return `${Number(d)}/${Number(m)}/${y}`;
+};
 const specLinea = d => [d.marca && `Marca: ${d.marca}`, d.modelo && `Mod: ${d.modelo}`, d.color && `Color: ${d.color}`, d.capacidad && `Cap: ${d.capacidad}`].filter(Boolean).join('  ·  ');
 
 const ESTADO_BADGE = {
@@ -18,6 +39,67 @@ const ESTADO_BADGE = {
   PARCIAL:     { label: 'Parcial',     cls: 'bg-orange-100 text-orange-700 dark:bg-orange-900/30 dark:text-orange-400' },
   ANULADA:     { label: 'Anulada',     cls: 'bg-red-100    text-red-700    dark:bg-red-900/30    dark:text-red-400' },
 };
+
+// ── Fecha estimada de llegada de lo pendiente (por línea) ────────────────────
+// Se edita con un clic sobre la fecha, sin abrir ningún modal. Solo tiene
+// sentido mientras quede algo por llegar; en las líneas completas muestra "—".
+function FechaLlegadaCell({ idTransferencia, idDetalle, valor, pendiente, editable, onGuardado, compact = false }) {
+  const iso = aISODate(valor);
+  const [editando, setEditando] = useState(false);
+  const [draft, setDraft]       = useState(iso);
+  const [guardando, setGuardando] = useState(false);
+  const [error, setError]       = useState('');
+
+  if (pendiente <= 0) return <span className="text-zinc-300 dark:text-zinc-600">—</span>;
+
+  const guardar = async () => {
+    setGuardando(true); setError('');
+    try {
+      const { data } = await transferenciasService.actualizarFechaLlegadaDetalle(
+        idTransferencia, idDetalle, draft || null
+      );
+      onGuardado(idDetalle, data.fecha_estim_llegada);
+      setEditando(false);
+    } catch (e) {
+      setError(e.response?.data?.mensaje || 'No se pudo guardar');
+    } finally {
+      setGuardando(false);
+    }
+  };
+
+  if (editando) {
+    return (
+      <div className="flex flex-col gap-1">
+        <div className="flex items-center gap-1">
+          <input type="date" value={draft} disabled={guardando}
+            onChange={e => setDraft(e.target.value)}
+            className="px-1.5 py-0.5 text-xs rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-zinc-900 dark:text-white focus:outline-none focus:ring-1 focus:ring-yellow-400" />
+          <button onClick={guardar} disabled={guardando} title="Guardar"
+            className="text-green-600 hover:text-green-700 disabled:opacity-40 text-sm leading-none px-1">✓</button>
+          <button onClick={() => { setEditando(false); setDraft(iso); setError(''); }} disabled={guardando}
+            title="Cancelar"
+            className="text-zinc-400 hover:text-zinc-600 disabled:opacity-40 text-sm leading-none px-1">✕</button>
+        </div>
+        {error && <span className="text-[10px] text-red-500">{error}</span>}
+      </div>
+    );
+  }
+
+  const vencida = iso && iso < hoyLocal();
+  const color   = vencida ? 'text-red-600 dark:text-red-400 font-medium'
+                          : 'text-zinc-700 dark:text-zinc-300';
+  const texto   = iso ? fmtFechaISO(iso) : (editable ? '+ Fecha' : 'Sin fecha');
+
+  if (!editable) return <span className={`${color} ${compact ? 'text-xs' : ''}`}>{texto}</span>;
+
+  return (
+    <button onClick={() => { setDraft(iso); setEditando(true); }}
+      title="Cambiar la fecha estimada de llegada"
+      className={`${color} ${compact ? 'text-xs' : ''} ${iso ? '' : 'text-zinc-400 dark:text-zinc-500'} hover:underline decoration-dotted underline-offset-2`}>
+      {texto}{vencida && ' ⚠'}
+    </button>
+  );
+}
 
 function Modal({ titulo, onClose, children }) {
   return (
@@ -45,6 +127,9 @@ export default function TransferenciaDetalle() {
   const [obs,      setObs]      = useState('');
   const [sendItems, setSendItems] = useState([]);
   const [recvItems, setRecvItems] = useState([]);
+  // La recepción suele cargarse uno o dos días después de que la mercadería
+  // llegó, así que la fecha es editable en vez de ser siempre la de hoy.
+  const [fechaRecepcion, setFechaRecepcion] = useState(hoyLocal());
   const [procesando, setProcesando] = useState(false);
   const [error,    setError]    = useState('');
   const [descargando, setDescargando] = useState(false);
@@ -103,6 +188,7 @@ export default function TransferenciaDetalle() {
         seleccion: series.slice(0, aRecibir).map(s => s.id_serie),
       };
     }));
+    setFechaRecepcion(hoyLocal());
     setModal('recibir');
   };
 
@@ -115,7 +201,7 @@ export default function TransferenciaDetalle() {
         await transferenciasService.enviar(id, { items, observaciones: obs });
       } else if (modal === 'recibir') {
         const items = recvItems.map(it => ({ id_detalle: it.id_detalle, cantidad_a_recibir: it.cantidad_a_recibir, series: it.seleccion }));
-        await transferenciasService.recibir(id, { items, observaciones: obs });
+        await transferenciasService.recibir(id, { items, observaciones: obs, fecha: fechaRecepcion });
       } else if (modal === 'anular') {
         await transferenciasService.anular(id, { motivo: motivoAnular });
       }
@@ -206,6 +292,34 @@ export default function TransferenciaDetalle() {
   const puedeEnviar  = puede('transferir_enviar', 'inventario');
   const puedeRecibir = puede('transferir_recibir', 'inventario');
   const puedeAnular  = puede('transferir_anular', 'inventario');
+
+  // La fecha de llegada la anota tanto quien despacha como quien recibe, y
+  // solo mientras la transferencia siga abierta.
+  const puedeEditarFechaLlegada =
+    (puedeEditar || puedeEnviar || puedeRecibir) &&
+    !['RECIBIDA', 'ANULADA'].includes(trf?.estado);
+
+  // Resumen para el encabezado: la fecha más próxima de lo que falta llegar.
+  // Si hay varias, se avisa cuántas más, porque una sola fecha no representa
+  // a toda la transferencia cuando cada producto llega por su lado.
+  const fechasPendientes = [...new Set(
+    (trf?.detalle ?? [])
+      .filter(d => Number(d.cantidad_enviada) - Number(d.cantidad_recibida) > 0 && d.fecha_estim_llegada)
+      .map(d => aISODate(d.fecha_estim_llegada))
+      .filter(Boolean)
+  )].sort();
+  const etiquetaProximaLlegada = fechasPendientes.length === 1
+    ? fmtFechaISO(fechasPendientes[0])
+    : `${fmtFechaISO(fechasPendientes[0])} (+${fechasPendientes.length - 1} fecha${fechasPendientes.length > 2 ? 's' : ''} más)`;
+
+  // Refresca la celda en el estado local, sin recargar toda la transferencia.
+  const fechaLlegadaGuardada = (idDetalle, fecha) => {
+    setTrf(prev => prev && ({
+      ...prev,
+      detalle: (prev.detalle ?? []).map(d =>
+        d.id_detalle === idDetalle ? { ...d, fecha_estim_llegada: fecha } : d),
+    }));
+  };
 
   const textaCls = 'w-full px-3 py-2 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-sm text-zinc-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-yellow-400';
 
@@ -314,6 +428,7 @@ export default function TransferenciaDetalle() {
           { label: 'Solicitada',       value: fmtFecha(trf.fecha_solicitud) },
           { label: 'Enviada',          value: fmtFecha(trf.fecha_envio) },
           { label: 'Recibida',         value: fmtFecha(trf.fecha_recepcion) },
+          ...(fechasPendientes.length ? [{ label: 'Est. llegada', value: etiquetaProximaLlegada }] : []),
           { label: 'Solicita',         value: trf.solicita_nombres ? `${trf.solicita_nombres} ${trf.solicita_apellidos}` : '—' },
         ].map(({ label, value }) => (
           <div key={label} className="bg-white dark:bg-zinc-900 rounded-2xl border border-zinc-200 dark:border-zinc-800 px-4 py-3">
@@ -422,6 +537,17 @@ export default function TransferenciaDetalle() {
                             {fmtCant(pendiente)}
                           </span>
                         </div>
+                        <div className="flex items-center gap-1">
+                          <span className="text-zinc-400 dark:text-zinc-500">Llega </span>
+                          <FechaLlegadaCell
+                            idTransferencia={trf.id_transferencia}
+                            idDetalle={d.id_detalle}
+                            valor={d.fecha_estim_llegada}
+                            pendiente={Number(d.cantidad_enviada) - Number(d.cantidad_recibida)}
+                            editable={puedeEditarFechaLlegada}
+                            onGuardado={fechaLlegadaGuardada}
+                            compact />
+                        </div>
                       </div>
                     </div>
                   );
@@ -436,7 +562,7 @@ export default function TransferenciaDetalle() {
           <table className="w-full text-sm">
             <thead>
               <tr className="bg-zinc-50 dark:bg-zinc-800/60 border-b border-zinc-200 dark:border-zinc-800">
-                {['Producto', 'Unidad', 'Solicitado', 'Despachado', 'Recibido', 'Pendiente'].map(h => (
+                {['Producto', 'Unidad', 'Solicitado', 'Despachado', 'Recibido', 'Pendiente', 'Llega'].map(h => (
                   <th key={h} className="text-left px-4 py-3 text-xs font-semibold text-zinc-500 dark:text-zinc-400">{h}</th>
                 ))}
               </tr>
@@ -452,13 +578,16 @@ export default function TransferenciaDetalle() {
                 <Fragment key={nombreDeposito || 'sin-origen'}>
                   {nombreDeposito && (
                     <tr className={index > 0 ? 'border-t-2 border-zinc-200 dark:border-zinc-700' : ''}>
-                      <td colSpan={6} className="px-4 py-2 text-xs font-semibold text-zinc-500 dark:text-zinc-400 uppercase tracking-wide bg-zinc-50 dark:bg-zinc-800/60">
+                      <td colSpan={7} className="px-4 py-2 text-xs font-semibold text-zinc-500 dark:text-zinc-400 uppercase tracking-wide bg-zinc-50 dark:bg-zinc-800/60">
                         Origen: {nombreDeposito}
                       </td>
                     </tr>
                   )}
                   {filas.map(d => {
-                    const pendiente = Number(d.cantidad_despachada) - Number(d.cantidad_recibida);
+                    const pendiente  = Number(d.cantidad_despachada) - Number(d.cantidad_recibida);
+                    // La fecha cubre todo lo que todavía no llegó a destino,
+                    // ya esté en camino o sin despachar todavía.
+                    const faltaLlegar = Number(d.cantidad_enviada) - Number(d.cantidad_recibida);
                     return (
                       <tr key={d.id_detalle}>
                         <td className="px-4 py-3">
@@ -490,6 +619,15 @@ export default function TransferenciaDetalle() {
                           <span className={pendiente > 0 ? 'text-orange-600 dark:text-orange-400 font-semibold' : 'text-zinc-400'}>
                             {fmtCant(pendiente)}
                           </span>
+                        </td>
+                        <td className="px-4 py-3 whitespace-nowrap">
+                          <FechaLlegadaCell
+                            idTransferencia={trf.id_transferencia}
+                            idDetalle={d.id_detalle}
+                            valor={d.fecha_estim_llegada}
+                            pendiente={faltaLlegar}
+                            editable={puedeEditarFechaLlegada}
+                            onGuardado={fechaLlegadaGuardada} />
                         </td>
                       </tr>
                     );
@@ -687,13 +825,23 @@ export default function TransferenciaDetalle() {
               })}
             </div>
             <div>
+              <label className="block text-xs font-semibold text-zinc-500 dark:text-zinc-400 mb-1">Fecha de la recepción</label>
+              <input type="date" value={fechaRecepcion}
+                max={hoyLocal()} min={aISODate(trf.fecha_envio) || undefined}
+                onChange={e => setFechaRecepcion(e.target.value)}
+                className={textaCls} />
+              <p className="text-[10px] text-zinc-400 dark:text-zinc-500 mt-1">
+                Cambiala si la mercadería llegó un día anterior
+              </p>
+            </div>
+            <div>
               <label className="block text-xs font-semibold text-zinc-500 dark:text-zinc-400 mb-1">Observaciones</label>
               <textarea rows={2} value={obs} onChange={e => setObs(e.target.value)}
                 className={`${textaCls} resize-none`} placeholder="Opcional…" />
             </div>
             {error && <p className="text-sm text-red-500">{error}</p>}
             <div className="flex gap-2 pt-1">
-              <button onClick={accion} disabled={procesando || recvItems.some(it => it.series.length > 0 && it.seleccion.length < Math.round(Number(it.cantidad_a_recibir) || 0))}
+              <button onClick={accion} disabled={procesando || !fechaRecepcion || recvItems.some(it => it.series.length > 0 && it.seleccion.length < Math.round(Number(it.cantidad_a_recibir) || 0))}
                 className="flex-1 py-2 rounded-xl bg-yellow-400 hover:bg-yellow-500 disabled:opacity-60 text-zinc-900 font-semibold text-sm transition-colors">
                 {procesando ? 'Procesando…' : 'Confirmar recepción'}
               </button>

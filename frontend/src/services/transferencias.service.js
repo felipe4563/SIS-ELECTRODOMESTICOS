@@ -8,4 +8,6 @@ export const transferenciasService = {
   enviar:  (id, data)     => api.post(`/inventario/transferencias/${id}/enviar`, data),
   recibir: (id, data)     => api.post(`/inventario/transferencias/${id}/recibir`, data),
   anular:  (id, data)     => api.post(`/inventario/transferencias/${id}/anular`, data),
+  actualizarFechaLlegadaDetalle: (id, idDetalle, fecha_estim_llegada) =>
+    api.put(`/inventario/transferencias/${id}/detalle/${idDetalle}/fecha-llegada`, { fecha_estim_llegada }),
 };

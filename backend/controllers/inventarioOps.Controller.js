@@ -148,7 +148,8 @@ const getTransferencia = async (req, res) => {
     const [detalle] = await db.promise().query(
       `SELECT td.id_detalle, td.id_producto, td.id_deposito_origen,
               dor.nombre AS deposito_origen_nombre, dor.codigo AS deposito_origen_codigo,
-              td.cantidad_enviada, td.cantidad_despachada, td.cantidad_recibida, td.observacion,
+              td.cantidad_enviada, td.cantidad_despachada, td.cantidad_recibida,
+              td.fecha_estim_llegada, td.observacion,
               p.producto AS producto_nombre, p.codigo_interno,
               p.modelo, p.color, p.detalle AS producto_detalle, p.capacidad, m.nombre AS marca,
               um.nombre AS unidad_nombre
@@ -548,7 +549,7 @@ const recibirTransferencia = async (req, res) => {
   try {
     const userId = req.user.id_usuario;
     const { id } = req.params;
-    const { items, observaciones } = req.body ?? {};
+    const { items, observaciones, fecha } = req.body ?? {};
 
     const [[t]] = await conn.query(
       `SELECT * FROM transferencias WHERE id_transferencia = ?`, [id]
@@ -558,6 +559,33 @@ const recibirTransferencia = async (req, res) => {
       throw new ApiError(400, `No se puede recibir en estado ${t.estado}`);
     }
     if (!items?.length) throw new ApiError(400, 'Debe especificar ítems a recibir');
+
+    // La recepción suele cargarse uno o dos días después de que la mercadería
+    // llegó, así que la fecha es editable. Null = ahora (comportamiento viejo).
+    let fechaRecepcion = null;
+    if (fecha !== null && fecha !== undefined && String(fecha).trim() !== '') {
+      fechaRecepcion = String(fecha).trim();
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(fechaRecepcion) || Number.isNaN(Date.parse(fechaRecepcion))) {
+        throw new ApiError(400, 'La fecha de recepción no es válida');
+      }
+      const [[{ hoy }]] = await conn.query(`SELECT CURDATE() AS hoy`);
+      const hoyStr = hoy instanceof Date ? hoy.toISOString().slice(0, 10) : String(hoy).slice(0, 10);
+      if (fechaRecepcion > hoyStr) {
+        throw new ApiError(400, 'La fecha de recepción no puede ser futura');
+      }
+      if (t.fecha_envio) {
+        const envioStr = t.fecha_envio instanceof Date
+          ? `${t.fecha_envio.getFullYear()}-${String(t.fecha_envio.getMonth() + 1).padStart(2, '0')}-${String(t.fecha_envio.getDate()).padStart(2, '0')}`
+          : String(t.fecha_envio).slice(0, 10);
+        if (fechaRecepcion < envioStr) {
+          throw new ApiError(400, `La fecha de recepción no puede ser anterior a la del envío (${envioStr})`);
+        }
+      }
+    }
+    // En las columnas datetime se guarda la fecha elegida con la hora actual
+    // (CONCAT + CURTIME), así varias recepciones del mismo día mantienen su
+    // orden. Si no se eligió fecha, COALESCE cae en NOW() como antes.
+    const TS_RECEPCION = `COALESCE(CONCAT(?, ' ', CURTIME()), NOW())`;
 
     const tmEntrada = await tipoMov('TRANSFERENCIA_ENT');
     if (!tmEntrada) throw new ApiError(500, "Falta tipo_movimiento con codigo='TRANSFERENCIA_ENT'");
@@ -598,12 +626,13 @@ const recibirTransferencia = async (req, res) => {
 
       await conn.query(
         `INSERT INTO stock (id_producto, id_deposito, cantidad, costo_promedio, fecha_ult_movimiento)
-         VALUES (?, ?, ?, ?, NOW())
+         VALUES (?, ?, ?, ?, ${TS_RECEPCION})
          ON DUPLICATE KEY UPDATE
            cantidad            = cantidad + VALUES(cantidad),
            costo_promedio      = ?,
-           fecha_ult_movimiento = NOW()`,
-        [det.id_producto, t.id_deposito_destino, cantFinal, +newCosto.toFixed(4), +newCosto.toFixed(4)]
+           fecha_ult_movimiento = VALUES(fecha_ult_movimiento)`,
+        [det.id_producto, t.id_deposito_destino, cantFinal, +newCosto.toFixed(4),
+         fechaRecepcion, +newCosto.toFixed(4)]
       );
 
       const [[stPost]] = await conn.query(
@@ -613,12 +642,13 @@ const recibirTransferencia = async (req, res) => {
       );
 
       await conn.query(
-        `INSERT INTO kardex (id_producto, id_deposito, id_tipo_movimiento, cantidad,
+        `INSERT INTO kardex (id_producto, id_deposito, id_tipo_movimiento, fecha, cantidad,
            costo_unitario, saldo_cantidad, saldo_costo,
            documento_tipo, documento_id, documento_numero, id_usuario, observaciones)
-         VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
+         VALUES (?,?,?,${TS_RECEPCION},?,?,?,?,?,?,?,?,?)`,
         [
           det.id_producto, t.id_deposito_destino, tmEntrada.id_tipo_movimiento,
+          fechaRecepcion,
           cantFinal,
           +newCosto.toFixed(4),
           Number(stPost?.qty  ?? 0),
@@ -674,10 +704,10 @@ const recibirTransferencia = async (req, res) => {
 
     await conn.query(
       `UPDATE transferencias
-       SET estado = ?, fecha_recepcion = NOW(), id_usuario_recibe = ?,
+       SET estado = ?, fecha_recepcion = ${TS_RECEPCION}, id_usuario_recibe = ?,
            observaciones_recepcion = COALESCE(?, observaciones_recepcion)
        WHERE id_transferencia = ?`,
-      [nuevoEstado, userId, observaciones ?? null, id]
+      [nuevoEstado, fechaRecepcion, userId, observaciones ?? null, id]
     );
 
     await auditLog(userId, 'transferencias', id, 'UPDATE', getIp(req));
@@ -788,6 +818,49 @@ const anularTransferencia = async (req, res) => {
     res.status(500).json({ mensaje: 'Error al anular transferencia' });
   } finally {
     conn.release();
+  }
+};
+
+// ── Fecha estimada de llegada de lo pendiente de una línea ───────────────────
+// Una transferencia puede llegar en tandas y cada producto tener su propia
+// fecha para lo que falta. Se edita desde el detalle, sin pasar por el modal.
+const actualizarFechaLlegadaDetalle = async (req, res) => {
+  try {
+    const { id, idDetalle } = req.params;
+    const cruda = req.body?.fecha_estim_llegada;
+
+    let fecha = null;
+    if (cruda !== null && cruda !== undefined && String(cruda).trim() !== '') {
+      fecha = String(cruda).trim();
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(fecha) || Number.isNaN(Date.parse(fecha))) {
+        return res.status(400).json({ mensaje: 'La fecha de llegada no es válida' });
+      }
+    }
+
+    const [[detalle]] = await db.promise().query(
+      `SELECT td.id_detalle, t.estado
+         FROM transferencia_detalle td
+         JOIN transferencias t ON t.id_transferencia = td.id_transferencia
+        WHERE td.id_detalle = ? AND td.id_transferencia = ?`,
+      [idDetalle, id]
+    );
+    if (!detalle) return res.status(404).json({ mensaje: 'Línea de transferencia no encontrada' });
+    if (['RECIBIDA', 'ANULADA'].includes(detalle.estado)) {
+      return res.status(409).json({
+        mensaje: `No se puede cambiar la fecha de llegada de una transferencia en estado ${detalle.estado}`,
+      });
+    }
+
+    await db.promise().query(
+      `UPDATE transferencia_detalle SET fecha_estim_llegada = ? WHERE id_detalle = ?`,
+      [fecha, idDetalle]
+    );
+    await auditLog(req.user.id_usuario, 'transferencia_detalle', idDetalle, 'UPDATE', getIp(req));
+
+    res.json({ fecha_estim_llegada: fecha, mensaje: 'Fecha de llegada actualizada' });
+  } catch (err) {
+    console.error('[actualizarFechaLlegadaDetalle]', err);
+    res.status(500).json({ mensaje: 'Error al actualizar la fecha de llegada' });
   }
 };
 
@@ -1058,5 +1131,6 @@ const anularAjuste = async (req, res) => {
 module.exports = {
   getTransferencias, getTransferencia, createTransferencia, updateTransferencia, emitirTransferencia,
   enviarTransferencia, recibirTransferencia, anularTransferencia,
+  actualizarFechaLlegadaDetalle,
   getAjustes, getAjuste, createAjuste, updateAjuste, aprobarAjuste, anularAjuste,
 };

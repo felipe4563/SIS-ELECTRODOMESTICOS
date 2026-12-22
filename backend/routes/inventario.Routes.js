@@ -87,6 +87,16 @@ router.post('/transferencias/:id/recibir',
   authMiddleware, checkPermission('transferir_recibir', 'inventario'), opsCtrl.recibirTransferencia);
 router.post('/transferencias/:id/anular',
   authMiddleware, checkPermission('transferir_anular', 'inventario'), opsCtrl.anularTransferencia);
+// Fecha estimada de llegada de una línea: la anota tanto quien despacha
+// (sabe cuándo manda el resto) como quien recibe (se lo informa el origen).
+router.put('/transferencias/:id/detalle/:idDetalle/fecha-llegada',
+  authMiddleware,
+  checkAnyPermission([
+    ['transferir_solicitar', 'inventario'],
+    ['transferir_enviar',    'inventario'],
+    ['transferir_recibir',   'inventario'],
+  ]),
+  opsCtrl.actualizarFechaLlegadaDetalle);
 
 // ── Ajustes de inventario ─────────────────────────────────────────────────────
 const puedeVerAjustes = checkAnyPermission([
