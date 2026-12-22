@@ -8,7 +8,8 @@
 # y se publican en ghcr.io. Este script NUNCA construye nada: solo hace
 # pull de la imagen del commit actual y levanta los contenedores.
 #
-# Uso:  bash deploy.sh [--skip-pull] [--skip-frontend] [--skip-backend] [--skip-catalogo]
+# Uso:  bash deploy.sh [--skip-pull] [--skip-frontend] [--skip-backend]
+#                      [--skip-catalogo] [--skip-migraciones]
 # ─────────────────────────────────────────────────────────────────────────────
 
 set -euo pipefail
@@ -28,13 +29,15 @@ SKIP_PULL=false
 SKIP_FRONTEND=false
 SKIP_BACKEND=false
 SKIP_CATALOGO=false
+SKIP_MIGRACIONES=false
 
 for arg in "$@"; do
   case $arg in
-    --skip-pull)      SKIP_PULL=true ;;
-    --skip-frontend)  SKIP_FRONTEND=true ;;
-    --skip-backend)   SKIP_BACKEND=true ;;
-    --skip-catalogo)  SKIP_CATALOGO=true ;;
+    --skip-pull)         SKIP_PULL=true ;;
+    --skip-frontend)     SKIP_FRONTEND=true ;;
+    --skip-backend)      SKIP_BACKEND=true ;;
+    --skip-catalogo)     SKIP_CATALOGO=true ;;
+    --skip-migraciones)  SKIP_MIGRACIONES=true ;;
     *) warn "Argumento desconocido: $arg" ;;
   esac
 done
@@ -47,6 +50,15 @@ BRANCH="main"
 IMAGE_SOURCE_FILTER="label=org.opencontainers.image.source=https://github.com/felipe4563/SIS-ELECTRODOMESTICOS"
 PULL_RETRY_INTERVAL=30
 PULL_RETRY_MAX_MINUTES=15
+
+# Hasta qué número de migración ya estaba aplicado a mano antes de que este
+# script empezara a aplicarlas solo. Solo se usa la primera vez, cuando la
+# tabla de registro todavía no existe: todas las migraciones con número menor
+# o igual se marcan como aplicadas sin ejecutarlas. No subir este valor al
+# agregar migraciones nuevas — de eso se encarga la tabla.
+MIGRACION_BASELINE=38
+MIGRACION_TABLA="migraciones_aplicadas"
+DB_READY_MAX_SECONDS=120
 
 # ── Confirma que la imagen de cada servicio para $TAG existe localmente ───────
 # (docker compose pull puede devolver éxito sin haber descargado nada nuevo
@@ -101,6 +113,140 @@ prune_old_images() {
       docker rmi "$image_id" 2>/dev/null || warn "No se pudo eliminar $image_ref (en uso)"
     fi
   done <<< "$candidates"
+}
+
+# ── Lee una variable de .env sin ejecutar el archivo ──────────────────────────
+# (el .env de Compose no es un script: puede tener valores con caracteres que
+# romperían un `source`, y las contraseñas no tienen por qué pasar por eval)
+env_value() {
+  local clave="$1" valor
+  valor="$(grep -E "^[[:space:]]*${clave}=" "$APP_DIR/.env" | head -1 | cut -d= -f2-)"
+  valor="${valor%$'\r'}"                 # .env editado en Windows
+  valor="${valor#\"}"; valor="${valor%\"}"
+  valor="${valor#\'}"; valor="${valor%\'}"
+  printf '%s' "$valor"
+}
+
+# ── Espera a que MySQL acepte conexiones ──────────────────────────────────────
+wait_for_db() {
+  local esperado=$(( DB_READY_MAX_SECONDS / 3 )) intento=1
+  while (( intento <= esperado )); do
+    if docker compose exec -T -e MYSQL_PWD="$DB_ROOT_PASSWORD" db \
+         mysqladmin ping -uroot --silent >/dev/null 2>&1; then
+      return 0
+    fi
+    sleep 3
+    intento=$(( intento + 1 ))
+  done
+  return 1
+}
+
+# ── Ejecuta SQL (por stdin) como root sobre la base de la aplicación ──────────
+# MYSQL_PWD en vez de -p para que la contraseña no aparezca en `ps`.
+db_sql() {
+  docker compose exec -T -e MYSQL_PWD="$DB_ROOT_PASSWORD" db \
+    mysql -uroot --default-character-set=utf8mb4 "$DB_NAME" "$@"
+}
+
+# ── Aplica las migraciones pendientes, una sola vez cada una ──────────────────
+#
+# Registro en la tabla $MIGRACION_TABLA. Importante saber dos cosas:
+#
+#   • MySQL no sabe deshacer DDL: si un ALTER falla a la mitad, no hay
+#     rollback. Por eso el script se detiene en la primera que falle y deja
+#     la base como quedó, en vez de seguir y enterrar el problema. Los
+#     servicios NO se levantan — producción sigue con la versión anterior.
+#
+#   • bd/*.sql está en .gitignore, así que una migración nueva solo llega al
+#     servidor si se la agrega con `git add -f`. Si no está en el commit, acá
+#     no aparece y nadie se entera.
+#
+run_migraciones() {
+  local archivos=() ruta archivo checksum guardado aplicadas=0 numero
+
+  shopt -s nullglob
+  archivos=( "$APP_DIR"/bd/migracion_*.sql )
+  shopt -u nullglob
+
+  if [[ ${#archivos[@]} -eq 0 ]]; then
+    warn "No hay archivos bd/migracion_*.sql en el repo — nada que aplicar"
+    return 0
+  fi
+
+  # Orden por nombre: migracion_01, migracion_02, ... (numeración con cero a
+  # la izquierda, así que el orden alfabético es el numérico)
+  IFS=$'\n' archivos=( $(printf '%s\n' "${archivos[@]}" | sort) ); unset IFS
+
+  db_sql <<SQL || error "No se pudo crear/leer la tabla $MIGRACION_TABLA"
+CREATE TABLE IF NOT EXISTS \`$MIGRACION_TABLA\` (
+  archivo     VARCHAR(255) NOT NULL PRIMARY KEY,
+  checksum    CHAR(64)     NULL,
+  aplicada_en DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  origen      VARCHAR(20)  NOT NULL DEFAULT 'deploy'
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+SQL
+
+  # Primera vez: la tabla está vacía pero la base ya tiene aplicado todo lo
+  # anterior al baseline. Se marcan sin ejecutar, para no reaplicar ALTERs
+  # viejos (ni cosas como migracion_11_reset_datos_produccion.sql).
+  if [[ "$(db_sql -N -B -e "SELECT COUNT(*) FROM \`$MIGRACION_TABLA\`")" == "0" ]]; then
+    log "Primera corrida: marcando como aplicadas las migraciones ≤ $MIGRACION_BASELINE"
+    for ruta in "${archivos[@]}"; do
+      archivo="$(basename "$ruta")"
+      numero="${archivo#migracion_}"; numero="${numero%%_*}"
+      [[ "$numero" =~ ^[0-9]+$ ]] || continue
+      if (( 10#$numero <= MIGRACION_BASELINE )); then
+        checksum="$(sha256sum "$ruta" | cut -d' ' -f1)"
+        db_sql -e "INSERT INTO \`$MIGRACION_TABLA\` (archivo, checksum, origen)
+                   VALUES ('$archivo', '$checksum', 'baseline')"
+        log "  baseline: $archivo"
+      fi
+    done
+  fi
+
+  for ruta in "${archivos[@]}"; do
+    archivo="$(basename "$ruta")"
+    checksum="$(sha256sum "$ruta" | cut -d' ' -f1)"
+    guardado="$(db_sql -N -B -e \
+      "SELECT COALESCE(checksum,'') FROM \`$MIGRACION_TABLA\` WHERE archivo='$archivo'")"
+
+    if [[ -n "$guardado" ]]; then
+      # Ya aplicada. Si el archivo cambió después, lo que corrió en esta base
+      # no es lo que dice el repo: avisar, pero no reaplicar a ciegas.
+      if [[ "$guardado" != "$checksum" ]]; then
+        warn "$archivo ya está aplicada pero el archivo cambió desde entonces."
+        warn "  Lo que corrió en esta base no coincide con el repo. Revisalo a mano."
+      fi
+      continue
+    fi
+
+    # Fila sin checksum (no debería pasar, pero no la reapliquemos)
+    if [[ "$(db_sql -N -B -e \
+          "SELECT COUNT(*) FROM \`$MIGRACION_TABLA\` WHERE archivo='$archivo'")" != "0" ]]; then
+      continue
+    fi
+
+    log "Aplicando $archivo ..."
+    if ! db_sql < "$ruta"; then
+      error "Falló $archivo. La base quedó como la dejó esa migración (MySQL no revierte DDL).
+         Revisá el error de arriba, corregí a mano, y volvé a correr el deploy.
+         Los servicios no se levantaron: producción sigue con la versión anterior."
+    fi
+
+    db_sql -e "INSERT INTO \`$MIGRACION_TABLA\` (archivo, checksum, origen)
+               VALUES ('$archivo', '$checksum', 'deploy')" \
+      || error "$archivo se aplicó pero no se pudo registrar en $MIGRACION_TABLA.
+         Registrala a mano antes de volver a desplegar, o se va a reaplicar."
+
+    ok "  $archivo aplicada"
+    aplicadas=$(( aplicadas + 1 ))
+  done
+
+  if (( aplicadas == 0 )); then
+    ok "Base de datos al día — ninguna migración pendiente"
+  else
+    ok "$aplicadas migración(es) aplicada(s)"
+  fi
 }
 
 main() {
@@ -165,6 +311,28 @@ main() {
   step "Base de datos"
   docker compose up -d db
   ok "Contenedor db levantado"
+
+  # ── 3b. Migraciones (ANTES de levantar los servicios) ───────────────────────
+  # El backend nuevo espera el esquema nuevo. Si las migraciones corrieran
+  # después, habría una ventana en la que la API busca columnas que todavía
+  # no existen y falla en producción.
+  if [[ "$SKIP_MIGRACIONES" == false ]]; then
+    step "Migraciones de base de datos"
+
+    DB_ROOT_PASSWORD="$(env_value DB_ROOT_PASSWORD)"
+    DB_NAME="$(env_value DB_NAME)"
+    [[ -n "$DB_ROOT_PASSWORD" ]] || error "Falta DB_ROOT_PASSWORD en $APP_DIR/.env"
+    [[ -n "$DB_NAME" ]]          || error "Falta DB_NAME en $APP_DIR/.env"
+
+    log "Esperando a que MySQL acepte conexiones..."
+    wait_for_db || error "MySQL no respondió después de ${DB_READY_MAX_SECONDS}s. Revisá: docker compose logs --tail=50 db"
+    ok "MySQL responde (base: $DB_NAME)"
+
+    run_migraciones
+  else
+    warn "Omitiendo migraciones (--skip-migraciones)"
+    warn "  Si el commit trae migraciones sin aplicar, el backend va a fallar."
+  fi
 
   # ── 4. Pull + up de servicios (nunca build) ──────────────────────────────────
   SERVICES=()
