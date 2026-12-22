@@ -887,7 +887,7 @@ function ModalCondicionPago({ compra, onConfirm, onClose, loading, error, onCred
 }
 
 // ── Modal Recibir ─────────────────────────────────────────────────────────────
-function ModalRecibir({ detalle, depositos, idDepositoSugerido, fechaPedido, onConfirm, onClose, loading, error }) {
+function ModalRecibir({ detalle, depositos, fechaPedido, onConfirm, onClose, loading, error }) {
   const pendientes = detalle.filter(d => Number(d.cantidad_recibida) < Number(d.cantidad));
   const [recs, setRecs] = useState(() =>
     pendientes.map(d => ({
@@ -899,7 +899,9 @@ function ModalRecibir({ detalle, depositos, idDepositoSugerido, fechaPedido, onC
     }))
   );
   const [obs, setObs] = useState('');
-  const [idDeposito, setIdDeposito] = useState(idDepositoSugerido ? String(idDepositoSugerido) : '');
+  // Sin preselección a propósito: una recepción parcial puede ir a un depósito
+  // distinto al de la compra, y un valor ya puesto se confirma sin mirarlo.
+  const [idDeposito, setIdDeposito] = useState('');
   // La llegada suele registrarse uno o dos días después, así que la fecha es
   // editable: hoy por defecto, nunca futura ni anterior al pedido.
   const HOY = hoyLocal();
@@ -1418,7 +1420,7 @@ export default function CompraDetalle() {
           }))} />
       )}
       {modal === 'recibir' && (
-        <ModalRecibir detalle={detalle} depositos={depositos} idDepositoSugerido={compra.id_deposito_destino}
+        <ModalRecibir detalle={detalle} depositos={depositos}
           fechaPedido={aISODate(compra.fecha_pedido)}
           loading={saving} error={modalErr}
           onClose={closeModal} onConfirm={handleRecibir} />
