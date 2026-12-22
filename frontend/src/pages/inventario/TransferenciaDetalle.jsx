@@ -130,6 +130,7 @@ export default function TransferenciaDetalle() {
   // La recepción suele cargarse uno o dos días después de que la mercadería
   // llegó, así que la fecha es editable en vez de ser siempre la de hoy.
   const [fechaRecepcion, setFechaRecepcion] = useState(hoyLocal());
+  const [fechaEnvio, setFechaEnvio]         = useState(hoyLocal());
   const [procesando, setProcesando] = useState(false);
   const [error,    setError]    = useState('');
   const [descargando, setDescargando] = useState(false);
@@ -166,6 +167,7 @@ export default function TransferenciaDetalle() {
         seleccion: series.slice(0, aEnviar).map(s => s.id_serie),
       };
     }));
+    setFechaEnvio(hoyLocal());
     setModal('enviar');
   };
 
@@ -198,7 +200,7 @@ export default function TransferenciaDetalle() {
     try {
       if (modal === 'enviar') {
         const items = sendItems.map(it => ({ id_detalle: it.id_detalle, cantidad_a_enviar: it.cantidad_a_enviar, series: it.seleccion }));
-        await transferenciasService.enviar(id, { items, observaciones: obs });
+        await transferenciasService.enviar(id, { items, observaciones: obs, fecha: fechaEnvio });
       } else if (modal === 'recibir') {
         const items = recvItems.map(it => ({ id_detalle: it.id_detalle, cantidad_a_recibir: it.cantidad_a_recibir, series: it.seleccion }));
         await transferenciasService.recibir(id, { items, observaciones: obs, fecha: fechaRecepcion });
@@ -724,13 +726,25 @@ export default function TransferenciaDetalle() {
               })}
             </div>
             <div>
+              <label className="block text-xs font-semibold text-zinc-500 dark:text-zinc-400 mb-1">Fecha del envío</label>
+              <input type="date" value={fechaEnvio}
+                max={hoyLocal()} min={aISODate(trf.fecha_solicitud) || undefined}
+                onChange={e => setFechaEnvio(e.target.value)}
+                className={textaCls} />
+              <p className="text-[10px] text-zinc-400 dark:text-zinc-500 mt-1">
+                {aISODate(trf.fecha_solicitud) === hoyLocal()
+                  ? 'La transferencia se solicitó hoy, así que hoy es la única fecha posible.'
+                  : 'Cambiala si la mercadería salió un día anterior'}
+              </p>
+            </div>
+            <div>
               <label className="block text-xs font-semibold text-zinc-500 dark:text-zinc-400 mb-1">Observaciones</label>
               <textarea rows={2} value={obs} onChange={e => setObs(e.target.value)}
                 className={`${textaCls} resize-none`} placeholder="Opcional…" />
             </div>
             {error && <p className="text-sm text-red-500">{error}</p>}
             <div className="flex gap-2 pt-1">
-              <button onClick={accion} disabled={procesando || sendItems.some(it => it.series.length > 0 && it.seleccion.length < Math.round(Number(it.cantidad_a_enviar) || 0))}
+              <button onClick={accion} disabled={procesando || !fechaEnvio || sendItems.some(it => it.series.length > 0 && it.seleccion.length < Math.round(Number(it.cantidad_a_enviar) || 0))}
                 className="flex-1 py-2 rounded-xl bg-blue-500 hover:bg-blue-600 disabled:opacity-60 text-white font-semibold text-sm transition-colors">
                 {procesando ? 'Procesando…' : 'Confirmar envío'}
               </button>
@@ -831,7 +845,9 @@ export default function TransferenciaDetalle() {
                 onChange={e => setFechaRecepcion(e.target.value)}
                 className={textaCls} />
               <p className="text-[10px] text-zinc-400 dark:text-zinc-500 mt-1">
-                Cambiala si la mercadería llegó un día anterior
+                {aISODate(trf.fecha_envio) === hoyLocal()
+                  ? 'La mercadería salió hoy, así que hoy es la única fecha posible.'
+                  : 'Cambiala si la mercadería llegó un día anterior'}
               </p>
             </div>
             <div>

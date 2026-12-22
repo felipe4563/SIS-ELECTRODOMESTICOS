@@ -22,6 +22,45 @@ class ApiError extends Error {
   }
 }
 
+// El envío y la recepción suelen cargarse uno o dos días después de que la
+// mercadería se movió de verdad, así que ambas fechas son editables. Esto
+// valida la que mandó el cliente y devuelve "YYYY-MM-DD", o null si no eligió
+// ninguna (y entonces el SQL cae en NOW(), el comportamiento de siempre).
+//
+// `piso` acota hacia atrás: una recepción no puede ser anterior al envío, ni
+// un envío anterior a la solicitud. Se compara por día, no por hora.
+const soloFecha = v => {
+  if (!v) return null;
+  if (v instanceof Date) {
+    return `${v.getFullYear()}-${String(v.getMonth() + 1).padStart(2, '0')}-${String(v.getDate()).padStart(2, '0')}`;
+  }
+  return String(v).slice(0, 10);
+};
+
+async function validarFechaOperacion(conn, cruda, { etiqueta, piso, etiquetaPiso }) {
+  if (cruda === null || cruda === undefined || String(cruda).trim() === '') return null;
+
+  const fecha = String(cruda).trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(fecha) || Number.isNaN(Date.parse(fecha))) {
+    throw new ApiError(400, `La fecha ${etiqueta} no es válida`);
+  }
+
+  const [[{ hoy }]] = await conn.query(`SELECT CURDATE() AS hoy`);
+  if (fecha > soloFecha(hoy)) {
+    throw new ApiError(400, `La fecha ${etiqueta} no puede ser futura`);
+  }
+
+  const pisoStr = soloFecha(piso);
+  if (pisoStr && fecha < pisoStr) {
+    throw new ApiError(400, `La fecha ${etiqueta} no puede ser anterior a ${etiquetaPiso} (${pisoStr})`);
+  }
+  return fecha;
+}
+
+// En las columnas datetime se guarda la fecha elegida con la hora actual, así
+// dos operaciones del mismo día conservan su orden. Sin fecha elegida, NOW().
+const TS_ELEGIDO = `COALESCE(CONCAT(?, ' ', CURTIME()), NOW())`;
+
 // Asocia un lote de series a una línea de transferencia (BORRADOR), validando
 // dentro del propio UPDATE que cada serie sea realmente elegible: EN_STOCK, en
 // el depósito de origen de ESTA transferencia, del producto de ESTA línea, y
@@ -375,7 +414,7 @@ const enviarTransferencia = async (req, res) => {
   try {
     const userId = req.user.id_usuario;
     const { id } = req.params;
-    const { items, observaciones } = req.body ?? {};
+    const { items, observaciones, fecha } = req.body ?? {};
 
     const [[t]] = await conn.query(
       `SELECT * FROM transferencias WHERE id_transferencia = ?`, [id]
@@ -384,6 +423,12 @@ const enviarTransferencia = async (req, res) => {
     if (!['SOLICITADA', 'EN_TRANSITO', 'PARCIAL'].includes(t.estado)) {
       throw new ApiError(400, `No se puede enviar una transferencia en estado ${t.estado}`);
     }
+
+    const fechaEnvio = await validarFechaOperacion(conn, fecha, {
+      etiqueta: 'de envío',
+      piso: t.fecha_solicitud,
+      etiquetaPiso: 'la de la solicitud',
+    });
 
     const tm = await tipoMov('TRANSFERENCIA_SAL');
     if (!tm) throw new ApiError(500, "Falta tipo_movimiento con codigo='TRANSFERENCIA_SAL'");
@@ -431,9 +476,9 @@ const enviarTransferencia = async (req, res) => {
 
     for (const item of aEnviar) {
       await conn.query(
-        `UPDATE stock SET cantidad = cantidad - ?, fecha_ult_movimiento = NOW()
+        `UPDATE stock SET cantidad = cantidad - ?, fecha_ult_movimiento = ${TS_ELEGIDO}
          WHERE id_producto = ? AND id_deposito = ?`,
-        [item.cantidad_a_enviar, item.id_producto, item.id_deposito_origen]
+        [item.cantidad_a_enviar, fechaEnvio, item.id_producto, item.id_deposito_origen]
       );
 
       const [[stPost]] = await conn.query(
@@ -443,12 +488,13 @@ const enviarTransferencia = async (req, res) => {
       );
 
       await conn.query(
-        `INSERT INTO kardex (id_producto, id_deposito, id_tipo_movimiento, cantidad,
+        `INSERT INTO kardex (id_producto, id_deposito, id_tipo_movimiento, fecha, cantidad,
            costo_unitario, saldo_cantidad, saldo_costo,
            documento_tipo, documento_id, documento_numero, id_usuario, observaciones)
-         VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
+         VALUES (?,?,?,${TS_ELEGIDO},?,?,?,?,?,?,?,?,?)`,
         [
           item.id_producto, item.id_deposito_origen, tm.id_tipo_movimiento,
+          fechaEnvio,
           -item.cantidad_a_enviar,
           Number(stPost?.costo ?? 0),
           Number(stPost?.qty ?? 0),
@@ -521,11 +567,14 @@ const enviarTransferencia = async (req, res) => {
     await conn.query(
       `UPDATE transferencias
        SET estado = ?,
-           fecha_envio = COALESCE(fecha_envio, NOW()),
+           -- Se conserva la del primer despacho: en envíos parciales
+           -- posteriores el encabezado sigue marcando cuándo salió la
+           -- primera tanda. Cada tanda igual queda con su fecha en el kardex.
+           fecha_envio = COALESCE(fecha_envio, ${TS_ELEGIDO}),
            id_usuario_envia = ?,
            observaciones_envio = COALESCE(?, observaciones_envio)
        WHERE id_transferencia = ?`,
-      [nuevoEstadoEnvio, userId, observaciones ?? null, id]
+      [nuevoEstadoEnvio, fechaEnvio, userId, observaciones ?? null, id]
     );
 
     await auditLog(userId, 'transferencias', id, 'UPDATE', getIp(req));
@@ -560,32 +609,12 @@ const recibirTransferencia = async (req, res) => {
     }
     if (!items?.length) throw new ApiError(400, 'Debe especificar ítems a recibir');
 
-    // La recepción suele cargarse uno o dos días después de que la mercadería
-    // llegó, así que la fecha es editable. Null = ahora (comportamiento viejo).
-    let fechaRecepcion = null;
-    if (fecha !== null && fecha !== undefined && String(fecha).trim() !== '') {
-      fechaRecepcion = String(fecha).trim();
-      if (!/^\d{4}-\d{2}-\d{2}$/.test(fechaRecepcion) || Number.isNaN(Date.parse(fechaRecepcion))) {
-        throw new ApiError(400, 'La fecha de recepción no es válida');
-      }
-      const [[{ hoy }]] = await conn.query(`SELECT CURDATE() AS hoy`);
-      const hoyStr = hoy instanceof Date ? hoy.toISOString().slice(0, 10) : String(hoy).slice(0, 10);
-      if (fechaRecepcion > hoyStr) {
-        throw new ApiError(400, 'La fecha de recepción no puede ser futura');
-      }
-      if (t.fecha_envio) {
-        const envioStr = t.fecha_envio instanceof Date
-          ? `${t.fecha_envio.getFullYear()}-${String(t.fecha_envio.getMonth() + 1).padStart(2, '0')}-${String(t.fecha_envio.getDate()).padStart(2, '0')}`
-          : String(t.fecha_envio).slice(0, 10);
-        if (fechaRecepcion < envioStr) {
-          throw new ApiError(400, `La fecha de recepción no puede ser anterior a la del envío (${envioStr})`);
-        }
-      }
-    }
-    // En las columnas datetime se guarda la fecha elegida con la hora actual
-    // (CONCAT + CURTIME), así varias recepciones del mismo día mantienen su
-    // orden. Si no se eligió fecha, COALESCE cae en NOW() como antes.
-    const TS_RECEPCION = `COALESCE(CONCAT(?, ' ', CURTIME()), NOW())`;
+    const fechaRecepcion = await validarFechaOperacion(conn, fecha, {
+      etiqueta: 'de recepción',
+      piso: t.fecha_envio,
+      etiquetaPiso: 'la del envío',
+    });
+    const TS_RECEPCION = TS_ELEGIDO;
 
     const tmEntrada = await tipoMov('TRANSFERENCIA_ENT');
     if (!tmEntrada) throw new ApiError(500, "Falta tipo_movimiento con codigo='TRANSFERENCIA_ENT'");
