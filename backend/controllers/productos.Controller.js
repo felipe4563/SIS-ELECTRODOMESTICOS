@@ -1,6 +1,7 @@
 const db = require('../config/db');
 const { randomBytes } = require('crypto');
 const productoSeries = require('../models/productoSeries');
+const { calcularMcm } = require('../utils/costos');
 
 const getIp    = req => req.ip || req.socket?.remoteAddress || null;
 const auditLog = (userId, tabla, id, accion, ip) =>
@@ -144,11 +145,14 @@ const createProducto = async (req, res) => {
       codigo_barras,
       id_marca, id_categoria, id_unidad, id_moneda_costo,
       producto, detalle, capacidad, caracteristicas, modelo, color,
-      precio_real, costo_logistica = 0, costo_mcm = 0, precio_publico,
+      precio_real, costo_logistica = 0, precio_publico,
       bono = 0, precio_mayor = 0,
       id_proveedor_default, stock_minimo = 0, stock_maximo = 0,
       imagen_url, notas,
     } = req.body;
+
+    // El MCM es derivado: se ignora el que venga en el body.
+    const nuevoCostoMcm = calcularMcm({ precio_real, costo_logistica, bono });
 
     if (!id_marca || !id_categoria || !id_unidad || !id_moneda_costo)
       return res.status(400).json({ error: 'Marca, categoría, unidad y moneda son requeridos' });
@@ -166,7 +170,7 @@ const createProducto = async (req, res) => {
         randomBytes(10).toString('hex'), codigo_barras || null,
         id_marca, id_categoria, id_unidad, id_moneda_costo,
         producto, detalle || null, capacidad || null, caracteristicas || null, modelo || null, color || null,
-        toNum(precio_real), toNum(costo_logistica), toNum(costo_mcm), toNum(precio_publico),
+        toNum(precio_real), toNum(costo_logistica), nuevoCostoMcm, toNum(precio_publico),
         toNum(bono), toNum(precio_mayor),
         id_proveedor_default || null,
         toNum(stock_minimo), toNum(stock_maximo),
@@ -208,7 +212,7 @@ const updateProducto = async (req, res) => {
       codigo_interno, codigo_barras,
       id_marca, id_categoria, id_unidad, id_moneda_costo,
       producto, detalle, capacidad, caracteristicas, modelo, color,
-      precio_real, costo_logistica = 0, costo_mcm = 0, precio_publico,
+      precio_real, costo_logistica = 0, precio_publico,
       bono = 0, precio_mayor = 0,
       id_proveedor_default, stock_minimo = 0, stock_maximo = 0,
       imagen_url, notas, activo,
@@ -216,6 +220,8 @@ const updateProducto = async (req, res) => {
 
     const nuevoPrecioReal    = toNum(precio_real);
     const nuevoPrecioPublico = toNum(precio_publico);
+    // El MCM es derivado: se ignora el que venga en el body.
+    const nuevoCostoMcm      = calcularMcm({ precio_real, costo_logistica, bono });
 
     await db.promise().query(
       `UPDATE productos SET
@@ -232,7 +238,7 @@ const updateProducto = async (req, res) => {
         codigo_interno?.toUpperCase(), codigo_barras || null,
         id_marca, id_categoria, id_unidad, id_moneda_costo,
         producto, detalle || null, capacidad || null, caracteristicas || null, modelo || null, color || null,
-        nuevoPrecioReal, toNum(costo_logistica), toNum(costo_mcm), nuevoPrecioPublico,
+        nuevoPrecioReal, toNum(costo_logistica), nuevoCostoMcm, nuevoPrecioPublico,
         toNum(bono), toNum(precio_mayor),
         id_proveedor_default || null,
         toNum(stock_minimo), toNum(stock_maximo),
