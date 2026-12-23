@@ -5,6 +5,7 @@ import {
 } from 'react-icons/hi2';
 import { productosService } from '../../services/productos.service';
 import { usePermission } from '../../hooks/usePermission';
+import { calcularMcm, calcularResumenCostos } from '../../utils/costos';
 import PageHeader from '../../components/ui/PageHeader';
 import Modal from '../../components/ui/Modal';
 
@@ -178,7 +179,14 @@ export default function Productos() {
 
   const handleChange = (e) => {
     const { name, value } = e.target;
-    setForm(prev => ({ ...prev, [name]: value }));
+    setForm(prev => {
+      const next = { ...prev, [name]: value };
+      // El MCM es derivado: Real + Logística + Bono.
+      if (name === 'precio_real' || name === 'costo_logistica' || name === 'bono') {
+        next.costo_mcm = calcularMcm(next);
+      }
+      return next;
+    });
   };
 
   const handleSubmit = async (e) => {
@@ -582,8 +590,11 @@ export default function Productos() {
               </div>
               <div>
                 <label className={labelCls}>MCM</label>
-                <input name="costo_mcm" type="number" step="0.01" min="0" value={form.costo_mcm} onChange={handleChange}
-                  className={inputCls} placeholder="0.00" />
+                <input name="costo_mcm" type="number" step="0.01" min="0" value={form.costo_mcm} readOnly
+                  className={`${inputCls} cursor-not-allowed opacity-70`} placeholder="0.00" />
+                <p className="mt-1 text-[10px] text-gray-400 dark:text-zinc-500">
+                  Se calcula solo: Real + Logística + Bono
+                </p>
               </div>
               <div>
                 <label className={labelCls}>Precio público *</label>
@@ -594,9 +605,7 @@ export default function Productos() {
 
             {/* Resumen en tiempo real */}
             {(() => {
-              const costoTotal = Number(form.costo_mcm || 0);
-              const utilidad   = Number(form.precio_publico || 0) - costoTotal - Number(form.bono || 0);
-              const margen     = costoTotal > 0 ? (utilidad / costoTotal) * 100 : 0;
+              const { costo_total: costoTotal, utilidad, margen } = calcularResumenCostos(form);
               const fmt = v => `Bs ${Number(v).toLocaleString('es-BO', { minimumFractionDigits: 2 })}`;
               return (
                 <div className="grid grid-cols-3 gap-3 mt-3 p-3 bg-amber-50 dark:bg-amber-500/5 rounded-xl border border-amber-100 dark:border-amber-500/20">

@@ -6,6 +6,7 @@ import { productosService }   from '../../services/productos.service';
 import { tiposCambioService } from '../../services/configuracion.service';
 import { usePermission } from '../../hooks/usePermission';
 import { hoyLocal } from '../../utils/fechaLocal';
+import { calcularMcm } from '../../utils/costos';
 import EscanerQR from '../../components/EscanerQR';
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
@@ -683,7 +684,14 @@ export default function CompraForm() {
     setNpEditId(null);
     setNpModal(true);
   };
-  const setNp = (k, v) => setNpForm(p => ({ ...p, [k]: v }));
+  const setNp = (k, v) => setNpForm(p => {
+    const next = { ...p, [k]: v };
+    // El MCM es derivado: Real + Logística + Bono.
+    if (k === 'precio_real' || k === 'costo_logistica' || k === 'bono') {
+      next.costo_mcm = calcularMcm(next);
+    }
+    return next;
+  });
 
   // Abre el mismo modal pero precargado con los datos reales del producto,
   // para corregir cosas como una categoría/marca mal puesta sin salir de la compra.
@@ -1590,8 +1598,11 @@ export default function CompraForm() {
                 </div>
                 <div>
                   <label className={labelCls}>MCM</label>
-                  <input type="number" step="0.01" min="0" value={npForm.costo_mcm} onChange={e => setNp('costo_mcm', e.target.value)}
-                    className={inputCls} placeholder="0.00" />
+                  <input type="number" step="0.01" min="0" value={npForm.costo_mcm} readOnly
+                    className={`${inputCls} cursor-not-allowed opacity-70`} placeholder="0.00" />
+                  <p className="mt-1 text-[10px] text-gray-400 dark:text-zinc-500">
+                    Se calcula solo: Real + Logística + Bono
+                  </p>
                 </div>
                 <div>
                   <label className={labelCls}>Precio público *</label>

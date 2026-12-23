@@ -4,6 +4,7 @@ import { FaArrowLeft, FaSpinner, FaEdit, FaSave, FaTimes, FaBoxOpen, FaStar, FaT
 import { HiQrCode } from 'react-icons/hi2';
 import { productosService } from '../../services/productos.service';
 import { usePermission } from '../../hooks/usePermission';
+import { calcularMcm, calcularResumenCostos } from '../../utils/costos';
 import api from '../../api/axios';
 
 const inputCls  = 'block w-full px-3 py-2.5 rounded-xl text-sm bg-gray-50 dark:bg-zinc-800 border border-gray-200 dark:border-zinc-700 text-gray-900 dark:text-white placeholder-gray-400 dark:placeholder-zinc-500 focus:outline-none focus:ring-2 focus:ring-amber-500/50 focus:border-amber-400 transition-colors disabled:opacity-60 disabled:cursor-not-allowed';
@@ -92,12 +93,12 @@ function TabDatos({ producto, onActualizar }) {
     const { name, value, type, checked } = e.target;
     const v = type === 'checkbox' ? checked : value;
 
-    // Real (costo) + Logística se suman automáticamente al MCM, y el MCM
-    // se refleja como precio mayorista por defecto.
-    if (name === 'precio_real' || name === 'costo_logistica') {
+    // Real (costo) + Logística + Bono se suman automáticamente al MCM, y el
+    // MCM se refleja como precio mayorista por defecto.
+    if (name === 'precio_real' || name === 'costo_logistica' || name === 'bono') {
       setForm(prev => {
         const next = { ...prev, [name]: v };
-        const mcm  = Number(next.precio_real || 0) + Number(next.costo_logistica || 0);
+        const mcm  = calcularMcm(next);
         return { ...next, costo_mcm: mcm, precio_mayor: mcm };
       });
       return;
@@ -132,8 +133,7 @@ function TabDatos({ producto, onActualizar }) {
   const costosEditables = editando && puedeEditarCostos;
   const bonoEditable    = editando && puedeEditarBono;
 
-  const costo_total = Number(form.costo_mcm || 0);
-  const utilidad    = Number(form.precio_publico || 0) - costo_total - Number(form.bono || 0);
+  const { costo_total, utilidad } = calcularResumenCostos(form);
 
   return (
     <div className="bg-white dark:bg-zinc-900 rounded-2xl border border-gray-200 dark:border-zinc-800 p-6">
@@ -322,7 +322,10 @@ function TabDatos({ producto, onActualizar }) {
             <div>
               <label className={labelCls}>MCM</label>
               <input name="costo_mcm" type="number" step="0.01" min="0" value={form.costo_mcm}
-                onChange={handleChange} disabled={!costosEditables} className={inputCls} />
+                readOnly disabled={!costosEditables} className={`${inputCls} cursor-not-allowed opacity-70`} />
+              <p className="mt-1 text-[10px] text-gray-400 dark:text-zinc-500">
+                Se calcula solo: Real + Logística + Bono
+              </p>
             </div>
             <div>
               <label className={labelCls}>Precio público</label>
@@ -1087,8 +1090,7 @@ export default function ProductoDetalle() {
 
   if (!producto) return null;
 
-  const costo_total = Number(producto.costo_mcm);
-  const utilidad    = Number(producto.precio_publico) - costo_total - Number(producto.bono || 0);
+  const { utilidad } = calcularResumenCostos(producto);
 
   return (
     <div>
