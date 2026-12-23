@@ -1,7 +1,7 @@
 const db = require('../config/db');
 const { randomBytes } = require('crypto');
 const productoSeries = require('../models/productoSeries');
-const { calcularMcm } = require('../utils/costos');
+const { calcularMcm, toNum } = require('../utils/costos');
 
 const getIp    = req => req.ip || req.socket?.remoteAddress || null;
 const auditLog = (userId, tabla, id, accion, ip) =>
@@ -11,11 +11,6 @@ const auditLog = (userId, tabla, id, accion, ip) =>
   ).catch(e => console.error('[auditLog]', accion, tabla, e.message));
 
 // ── Helpers ───────────────────────────────────────────────────────────────
-
-const toNum = v => {
-  const n = parseFloat(String(v ?? '').replace(',', '.'));
-  return isNaN(n) ? 0 : n;
-};
 
 // Registrar cambio de precio en histórico si realmente cambió
 const registrarHistoricoPrecio = async (idProducto, anterior, nuevo, idUsuario) => {

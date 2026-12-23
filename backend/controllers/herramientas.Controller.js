@@ -5,6 +5,7 @@ const ExcelJS = require('exceljs');
 const PDFDoc  = require('pdfkit');
 const bwipjs  = require('bwip-js');
 const { fechaHoraSegundosLocal, ahoraCompactoLocal } = require('../utils/fechaLocal');
+const { calcularMcm } = require('../utils/costos');
 
 const BACKUP_DIR = path.join(__dirname, '..', 'backups');
 if (!fs.existsSync(BACKUP_DIR)) fs.mkdirSync(BACKUP_DIR, { recursive: true });
@@ -596,7 +597,9 @@ exports.importarProductos = async (req, res) => {
             id_moneda_costo: idMoneda,
             precio_real:     Number(r.precio_real)     || 0,
             costo_logistica: Number(r.costo_logistica) || 0,
-            costo_mcm:       Number(r.costo_mcm)       || 0,
+            // El MCM se deriva: la plantilla trae real, logistica y bono, asi que un
+            // bono editado a mano no puede dejar un MCM que contradiga la formula.
+            costo_mcm:       calcularMcm(r),
             precio_publico:  Number(r.precio_publico)  || 0,
             bono:            Number(r.bono)            || 0,
             precio_mayor:    Number(r.precio_mayor)    || 0,

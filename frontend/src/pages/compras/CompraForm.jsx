@@ -717,7 +717,7 @@ export default function CompraForm() {
         color:                p.color ?? '',
         precio_real:          String(p.precio_real ?? ''),
         costo_logistica:      p.costo_logistica ?? 0,
-        costo_mcm:            p.costo_mcm ?? 0,
+        costo_mcm:            calcularMcm(p),  // derivado, no se copia lo guardado
         precio_publico:       String(p.precio_publico ?? ''),
         bono:                 p.bono ?? 0,
         precio_mayor:         p.precio_mayor ?? 0,

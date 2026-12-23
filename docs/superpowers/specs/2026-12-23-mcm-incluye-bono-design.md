@@ -111,9 +111,16 @@ Datos: 386 productos, 374 con bono > 0, 379 donde hoy `MCM = Real + LOG`
   alguien edite el producto.
 - **Se recalculan los 386, incluidos los 7 cuyo MCM no coincide hoy con
   Real + LOG.** Los listo en el reporte por si alguno era intencional.
-- **La importación de Excel se deja como está:** el MCM viene del archivo del
-  cliente. Si su Excel sigue trayendo Real + LOG sin bono, los productos
-  importados nacerán con el criterio viejo. Hay que avisarle.
+- **Hay DOS importaciones de Excel, y se tratan distinto** (corregido tras la
+  revisión de la rama; antes este documento hablaba de una sola):
+  - *Lista de precios* (`herramientas.Controller.js:514`): el MCM viene de la
+    columna del cliente, tal cual. **Se deja como está**, por decisión suya. Si
+    su Excel sigue trayendo Real + LOG sin bono, los productos importados
+    nacerán con el criterio viejo. Hay que avisarle.
+  - *Plantilla estándar* (`herramientas.Controller.js:602`): esa planilla la
+    exporta el propio sistema y trae real, logística y bono. **Acá el MCM se
+    recalcula**, así que editar la columna del bono y reimportar ya no puede
+    dejar un MCM que contradiga la fórmula.
 
 ## Qué queda para quien lo construya
 

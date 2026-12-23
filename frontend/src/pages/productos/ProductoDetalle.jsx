@@ -76,7 +76,9 @@ function TabDatos({ producto, onActualizar }) {
         color:                producto.color || '',
         precio_real:          producto.precio_real ?? 0,
         costo_logistica:      producto.costo_logistica ?? 0,
-        costo_mcm:            producto.costo_mcm ?? 0,
+        // Derivado, no se copia lo guardado: un producto importado puede traer
+        // un MCM viejo y el campo es de solo lectura.
+        costo_mcm:            calcularMcm(producto),
         precio_publico:       producto.precio_publico ?? 0,
         bono:                 producto.bono ?? 0,
         precio_mayor:         producto.precio_mayor ?? 0,
@@ -1090,7 +1092,12 @@ export default function ProductoDetalle() {
 
   if (!producto) return null;
 
-  const { utilidad } = calcularResumenCostos(producto);
+  // El MCM se deriva también acá: si el guardado quedó desalineado (importación
+  // de lista de precios), la cabecera no debe contradecir al formulario.
+  const { utilidad } = calcularResumenCostos({
+    costo_mcm:      calcularMcm(producto),
+    precio_publico: producto.precio_publico,
+  });
 
   return (
     <div>
