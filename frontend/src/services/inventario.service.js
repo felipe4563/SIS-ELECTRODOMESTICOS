@@ -7,6 +7,7 @@ export const inventarioService = {
   exportarStockConsolidado: (params) => api.get('/inventario/stock/exportar', { params }),
   editarStockMinimo:   (id, data)  => api.put(`/inventario/stock-minimo/${id}`, data),
   getKardex:           (params)    => api.get('/inventario/kardex', { params }),
+  buscarSerie:         (numero)    => api.get('/inventario/series/buscar', { params: { numero } }),
   getAlertas:          (params)    => api.get('/inventario/alertas', { params }),
   atenderAlerta:       (id)        => api.patch(`/inventario/alertas/${id}/atender`),
 };

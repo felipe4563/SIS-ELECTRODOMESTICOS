@@ -45,6 +45,7 @@ import Unidades   from './pages/catalogo/Unidades';
 // ── Inventario ───────────────────────────────────────────────────────────
 import StockConsolidado    from './pages/inventario/StockConsolidado';
 import Kardex              from './pages/inventario/Kardex';
+import BuscarSerie         from './pages/inventario/BuscarSerie';
 import Alertas             from './pages/inventario/Alertas';
 import Transferencias      from './pages/inventario/Transferencias';
 import TransferenciaForm   from './pages/inventario/TransferenciaForm';
@@ -301,6 +302,11 @@ export default function App() {
               <Route path="/inventario/stock" element={
                 <PageRoute action="ver" subject="inventario">
                   <StockConsolidado />
+                </PageRoute>
+              } />
+              <Route path="/inventario/buscar-serie" element={
+                <PageRoute action="ver" subject="inventario">
+                  <BuscarSerie />
                 </PageRoute>
               } />
               <Route path="/inventario/kardex" element={

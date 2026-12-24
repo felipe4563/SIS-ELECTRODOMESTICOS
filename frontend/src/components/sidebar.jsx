@@ -95,6 +95,7 @@ const MENU = [
     items: [
       { label: 'Stock',          path: '/inventario/stock',          icon: 'clipboard', action: 'ver',         subject: 'inventario', orAction: 'ver_todos_depositos' },
       { label: 'Kardex',         path: '/inventario/kardex',         icon: 'scroll',    action: 'ver_kardex',  subject: 'inventario' },
+      { label: 'Buscar serie',   path: '/inventario/buscar-serie',   icon: 'search',    action: 'ver',         subject: 'inventario', orAction: 'ver_todos_depositos' },
       { label: 'Alertas',        path: '/inventario/alertas',        icon: 'bell',      action: 'alertas_ver', subject: 'inventario' },
       { label: 'Transferencias', path: '/inventario/transferencias', icon: 'transfer',  anyOf: [['transferir_solicitar','inventario'],['transferir_enviar','inventario'],['transferir_recibir','inventario'],['transferir_anular','inventario']] },
       { label: 'Ajustes',        path: '/inventario/ajustes',        icon: 'wrench',    anyOf: [['ajuste_crear','inventario'],['ajuste_aprobar','inventario'],['ajuste_anular','inventario']] },
