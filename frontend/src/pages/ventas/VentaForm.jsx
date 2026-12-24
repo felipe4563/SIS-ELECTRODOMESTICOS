@@ -219,7 +219,20 @@ function SeriesSelector({ fila, idDeposito, onChange }) {
   const fileInputRef    = useRef(null);
   const fotoObjetivoRef = useRef(null);
 
+  const [numeroNuevo, setNumeroNuevo] = useState('');
+  const [errorEscrita, setErrorEscrita] = useState('');
+
   const seriesSel = fila.series ?? []; // [{id_serie, numero_serie}]
+  // Números escritos a mano: todavía no son unidades del inventario. El
+  // servidor las crea (o engancha la que ya existía) al confirmar la venta.
+  const escritas  = fila.series_nuevas ?? []; // [string]
+
+  // Las dos listas ocupan lugar en la misma línea: una unidad, una serie.
+  const usadas = seriesSel.length + escritas.length;
+  const cupo   = Math.max(0, Math.floor(Number(fila.cantidad) || 0) - usadas);
+
+  // El texto que se muestra en "N° de serie" y viaja a la factura.
+  const textoSeries = (sel, esc) => [...sel.map(s => s.numero_serie), ...esc].join(', ');
 
   // Al editar un borrador, sus series ya están marcadas VENDIDA (ligadas a
   // esta venta) y por eso no vienen en el listado de disponibles: se suman
@@ -229,19 +242,22 @@ function SeriesSelector({ fila, idDeposito, onChange }) {
     ...seriesDisponibles,
   ];
 
-  // Si la cantidad baja por debajo de lo ya elegido, recortar la selección.
+  // Si la cantidad baja por debajo de lo ya cargado, recortar. Se recortan las
+  // dos listas juntas, sacando primero las escritas a mano: son las que todavía
+  // no existen como unidad, así que descartarlas no pierde nada.
   useEffect(() => {
-    if (seriesSel.length > Number(fila.cantidad)) {
-      const recortado = seriesSel.slice(0, Math.max(0, Number(fila.cantidad)));
-      onChange({ series: recortado, numero_serie: recortado.map(s => s.numero_serie).join(', ') });
-    }
+    const tope = Math.max(0, Math.floor(Number(fila.cantidad) || 0));
+    if (seriesSel.length + escritas.length <= tope) return;
+    const sel = seriesSel.slice(0, tope);
+    const esc = escritas.slice(0, Math.max(0, tope - sel.length));
+    onChange({ series: sel, series_nuevas: esc, numero_serie: textoSeries(sel, esc) });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [fila.cantidad]);
 
   // Opciones válidas para adjuntar la foto: las series elegidas, o el
   // número tipeado a mano si no se eligió ninguna por el selector.
-  const opcionesFoto = seriesSel.length
-    ? seriesSel.map(s => s.numero_serie)
+  const opcionesFoto = usadas
+    ? [...seriesSel.map(s => s.numero_serie), ...escritas]
     : (fila.numero_serie?.trim() ? [fila.numero_serie.trim()] : []);
 
   // Si la foto quedó apuntando a un número que ya no es válido (se
@@ -275,10 +291,30 @@ function SeriesSelector({ fila, idDeposito, onChange }) {
     if (marcada) {
       nuevo = seriesSel.filter(x => x.id_serie !== s.id_serie);
     } else {
-      if (seriesSel.length >= Number(fila.cantidad)) return;
+      if (cupo <= 0) return;
       nuevo = [...seriesSel, { id_serie: s.id_serie, numero_serie: s.numero_serie }];
     }
-    onChange({ series: nuevo, numero_serie: nuevo.map(x => x.numero_serie).join(', ') });
+    onChange({ series: nuevo, numero_serie: textoSeries(nuevo, escritas) });
+  };
+
+  // Agrega un número escrito a mano. No valida contra el inventario: eso lo
+  // hace el servidor al confirmar la venta, que es quien sabe si esa unidad
+  // existe, dónde está y si ya se vendió.
+  const agregarEscrita = () => {
+    const limpio = numeroNuevo.trim();
+    if (!limpio || cupo <= 0) return;
+    const yaEsta = [...seriesSel.map(s => s.numero_serie), ...escritas]
+      .some(n => n.toLowerCase() === limpio.toLowerCase());
+    if (yaEsta) { setErrorEscrita('Ese número ya está en esta línea'); return; }
+    const esc = [...escritas, limpio];
+    setErrorEscrita('');
+    setNumeroNuevo('');
+    onChange({ series_nuevas: esc, numero_serie: textoSeries(seriesSel, esc) });
+  };
+
+  const quitarEscrita = (numero) => {
+    const esc = escritas.filter(n => n !== numero);
+    onChange({ series_nuevas: esc, numero_serie: textoSeries(seriesSel, esc) });
   };
 
   const elegirArchivoPara = (numeroSerie) => {
@@ -303,7 +339,7 @@ function SeriesSelector({ fila, idDeposito, onChange }) {
           onClick={toggleSelectorSeries}
           className="text-[11px] px-2 py-1 rounded-lg border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-900/20 text-amber-700 dark:text-amber-400 font-medium hover:bg-amber-100 dark:hover:bg-amber-900/30 transition-colors"
         >
-          {seriesSel.length > 0 ? `Series elegidas (${seriesSel.length}/${fila.cantidad})` : 'Elegir series'}
+          {usadas > 0 ? `Series elegidas (${usadas}/${fila.cantidad})` : 'Elegir series'}
         </button>
 
         {fila.fotoSerie ? (
@@ -346,7 +382,36 @@ function SeriesSelector({ fila, idDeposito, onChange }) {
       </div>
 
       {seriesAbierto && (
-        <div className="mt-1.5 p-2 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-800/40 max-h-40 overflow-y-auto space-y-1">
+        <div className="mt-1.5 p-2 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-800/40 max-h-56 overflow-y-auto space-y-1">
+          {/* Escribir un número que no está en la lista. Es el momento más
+              barato para cargar una serie: el aparato está acá y el vendedor
+              tiene la chapita delante. */}
+          <div className="flex items-center gap-1">
+            <input
+              type="text" value={numeroNuevo} disabled={cupo <= 0}
+              onChange={e => setNumeroNuevo(e.target.value)}
+              onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); agregarEscrita(); } }}
+              placeholder={cupo > 0 ? 'Escribir el número de serie' : 'Ya hay una serie por unidad'}
+              className="flex-1 min-w-0 text-[11px] px-1.5 py-1 rounded-lg border border-zinc-300 dark:border-zinc-600 bg-white dark:bg-zinc-800 disabled:opacity-50"
+            />
+            <button
+              type="button" onClick={agregarEscrita} disabled={cupo <= 0 || !numeroNuevo.trim()}
+              className="text-[11px] px-2 py-1 rounded-lg border border-amber-300 dark:border-amber-700 text-amber-700 dark:text-amber-400 font-medium disabled:opacity-40"
+            >
+              Agregar
+            </button>
+          </div>
+          {errorEscrita && <p className="text-[10px] text-red-500 px-0.5">{errorEscrita}</p>}
+          {escritas.length > 0 && (
+            <div className="flex flex-wrap gap-1 pb-1">
+              {escritas.map(n => (
+                <span key={n} className="inline-flex items-center gap-1 text-[10px] font-mono px-1.5 py-0.5 rounded bg-amber-50 dark:bg-amber-900/20 border border-amber-300 dark:border-amber-700 text-amber-700 dark:text-amber-400">
+                  {n}
+                  <button type="button" onClick={() => quitarEscrita(n)} className="text-amber-500 hover:text-amber-700">×</button>
+                </span>
+              ))}
+            </div>
+          )}
           {cargandoSeries ? (
             <p className="text-[11px] text-zinc-400 text-center py-2">Cargando series…</p>
           ) : errorSeries ? (
@@ -356,7 +421,7 @@ function SeriesSelector({ fila, idDeposito, onChange }) {
           ) : (
             seriesListado.map(s => {
               const marcada   = seriesSel.some(x => x.id_serie === s.id_serie);
-              const bloqueada = !marcada && seriesSel.length >= Number(fila.cantidad);
+              const bloqueada = !marcada && cupo <= 0;
               return (
                 <label
                   key={s.id_serie}
@@ -885,6 +950,9 @@ export default function VentaForm() {
       const resto = { ...it };
       delete resto.fotoSerie;
       resto.series = it.series?.length ? it.series.map(s => s.id_serie) : undefined;
+      // Los números escritos a mano viajan como texto: el servidor crea la
+      // unidad (o engancha la que ya existía) dentro de la transacción.
+      resto.series_nuevas = it.series_nuevas?.length ? it.series_nuevas : undefined;
       return resto;
     });
 
