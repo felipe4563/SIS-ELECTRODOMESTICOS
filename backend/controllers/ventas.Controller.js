@@ -1,6 +1,17 @@
 const db    = require('../config/db');
 const { hoyLocal, fechaEnDiasLocal, soloFechaLocal } = require('../utils/fechaLocal');
 const productoSeries = require('../models/productoSeries');
+const { normalizarSeriesEscritas, textoDeSeries, cupoDeLinea } = require('../utils/seriesVenta');
+
+// Traduce los errores de productoSeries.resolverSerieEscrita a un mensaje que
+// le sirva a quien está vendiendo. Devuelve null si el error no es de éstos.
+function mensajeDeSerieEscrita(err) {
+  const n = err.numero ?? '';
+  if (err.message === 'SERIE_EN_OTRO_DEPOSITO') return `La serie ${n} existe, pero está en otro depósito: ese aparato no está acá`;
+  if (err.message === 'SERIE_EN_TRANSITO')      return `La serie ${n} está viajando en una transferencia`;
+  if (err.message === 'SERIE_YA_VENDIDA')       return `La serie ${n} ya figura vendida${err.venta ? ` en la venta ${err.venta}` : ''}`;
+  return null;
+}
 const getIp = req => req.ip || req.socket?.remoteAddress || null;
 
 const auditLog = (userId, tabla, id, accion, ip) =>
@@ -101,9 +112,29 @@ async function insertarDetalleVenta(conn, {
 // por el llamador para la línea completa, no por unidad) se prorratean
 // según la cantidad de cada fila para no inflar sus totales al dividir la
 // línea.
-async function insertarLineaVentaConSeries(conn, { id_venta, id_deposito, it, precio_base, costo_unitario, bono_vendedor, comision_monto }) {
+async function insertarLineaVentaConSeries(conn, { id_venta, id_deposito, it, precio_base, costo_unitario, bono_vendedor, comision_monto, id_usuario }) {
   const idsSerie = Array.isArray(it.series) ? it.series.filter(v => v != null) : [];
   const cantidadTotal = Number(it.cantidad);
+
+  // Números escritos a mano: se resuelven a unidades del inventario (creando
+  // la que no existía) y de ahí en más son ids como cualquier otro, así que el
+  // partido de línea y el prorrateo de abajo no cambian. Va dentro de la
+  // transacción de la venta: si la venta falla, la unidad creada se va con ella.
+  for (const numero of (it.series_nuevas ?? [])) {
+    let id_serie;
+    try {
+      ({ id_serie } = await productoSeries.resolverSerieEscrita(conn, {
+        id_producto: it.id_producto, id_deposito, numero_serie: numero, id_usuario,
+      }));
+    } catch (err) {
+      err.numero = numero; // el catch del llamador lo usa para nombrarlo en el mensaje
+      throw err;
+    }
+    if (idsSerie.includes(id_serie)) {
+      const e = new Error('SERIE_REPETIDA_EN_LINEA'); e.numero = numero; throw e;
+    }
+    idsSerie.push(id_serie);
+  }
 
   if (!idsSerie.length) {
     const fila = await insertarDetalleVenta(conn, {
@@ -621,9 +652,17 @@ const createVenta = async (req, res) => {
         const norm = normalizarIdsSerie(it.series);
         if (!norm.ok) return res.status(400).json({ mensaje: 'Las series elegidas no son válidas' });
         it.series = norm.ids;
-        if (it.series.length > Number(it.cantidad)) {
-          return res.status(400).json({ mensaje: 'Elegiste más series de las que caben en la cantidad' });
-        }
+      }
+      // Números escritos a mano: se validan acá para no llegar a la
+      // transacción con basura, y el cupo se cuenta junto con las elegidas de
+      // la lista — las dos ocupan una unidad de la línea.
+      const normEscritas = normalizarSeriesEscritas(it.series_nuevas);
+      if (!normEscritas.ok) {
+        return res.status(400).json({ mensaje: 'Los números de serie escritos no son válidos: revisá que no estén repetidos' });
+      }
+      it.series_nuevas = normEscritas.numeros;
+      if ((it.series?.length ?? 0) + it.series_nuevas.length > Number(it.cantidad)) {
+        return res.status(400).json({ mensaje: 'Elegiste más series de las que caben en la cantidad' });
       }
     }
 
@@ -743,6 +782,7 @@ const createVenta = async (req, res) => {
 
         const filas = await insertarLineaVentaConSeries(conn, {
           id_venta, id_deposito, it, precio_base, costo_unitario, bono_vendedor, comision_monto,
+          id_usuario: req.user.id_usuario,
         });
         detalleCreado.push(...filas);
       }
@@ -752,6 +792,13 @@ const createVenta = async (req, res) => {
       await conn.rollback().catch(() => {});
       if (err.message === 'SERIE_NO_DISPONIBLE') {
         return res.status(409).json({ mensaje: 'Una de las series elegidas ya no está disponible, volvé a elegir' });
+      }
+      if (err.message === 'SERIE_REPETIDA_EN_LINEA') {
+        return res.status(400).json({ mensaje: `El número ${err.numero} ya está elegido en esa línea` });
+      }
+      {
+        const m = mensajeDeSerieEscrita(err);
+        if (m) return res.status(400).json({ mensaje: m });
       }
       throw err;
     } finally {
@@ -796,9 +843,17 @@ const updateVenta = async (req, res) => {
         const norm = normalizarIdsSerie(it.series);
         if (!norm.ok) return res.status(400).json({ mensaje: 'Las series elegidas no son válidas' });
         it.series = norm.ids;
-        if (it.series.length > Number(it.cantidad)) {
-          return res.status(400).json({ mensaje: 'Elegiste más series de las que caben en la cantidad' });
-        }
+      }
+      // Números escritos a mano: se validan acá para no llegar a la
+      // transacción con basura, y el cupo se cuenta junto con las elegidas de
+      // la lista — las dos ocupan una unidad de la línea.
+      const normEscritas = normalizarSeriesEscritas(it.series_nuevas);
+      if (!normEscritas.ok) {
+        return res.status(400).json({ mensaje: 'Los números de serie escritos no son válidos: revisá que no estén repetidos' });
+      }
+      it.series_nuevas = normEscritas.numeros;
+      if ((it.series?.length ?? 0) + it.series_nuevas.length > Number(it.cantidad)) {
+        return res.status(400).json({ mensaje: 'Elegiste más series de las que caben en la cantidad' });
       }
     }
 
@@ -896,6 +951,7 @@ const updateVenta = async (req, res) => {
 
         await insertarLineaVentaConSeries(conn, {
           id_venta: id, id_deposito: ventaFull.id_deposito, it, precio_base, costo_unitario, bono_vendedor, comision_monto,
+          id_usuario: req.user.id_usuario,
         });
       }
 
@@ -904,6 +960,13 @@ const updateVenta = async (req, res) => {
       await conn.rollback().catch(() => {});
       if (err.message === 'SERIE_NO_DISPONIBLE') {
         return res.status(409).json({ mensaje: 'Una de las series elegidas ya no está disponible, volvé a elegir' });
+      }
+      if (err.message === 'SERIE_REPETIDA_EN_LINEA') {
+        return res.status(400).json({ mensaje: `El número ${err.numero} ya está elegido en esa línea` });
+      }
+      {
+        const m = mensajeDeSerieEscrita(err);
+        if (m) return res.status(400).json({ mensaje: m });
       }
       throw err;
     } finally {

@@ -184,9 +184,63 @@ async function engancharATransferencia(conn, { idSerie, idDetalle, idProducto, i
   if (r.affectedRows !== 1) throw new Error('SERIE_NO_DISPONIBLE');
 }
 
+// Resuelve un número de serie ESCRITO A MANO en una venta a una unidad
+// concreta del inventario, creándola si no existía.
+//
+// El caso común en el mostrador es que el vendedor tipee en vez de buscar en
+// la lista, y que esa unidad ya esté cargada y en stock justo acá: rechazarlo
+// lo obligaría a cerrar el campo e ir a la lista para lograr exactamente lo
+// mismo. Así que si el número ya existe para ese producto, en vez de fallar se
+// mira dónde está la unidad y se engancha la que corresponde.
+//
+// Lanza un Error cuyo `message` el controlador traduce a un 400 con texto
+// propio para cada caso: una unidad que está en otro depósito no es la que el
+// vendedor tiene delante, y una ya vendida además delata un doble conteo.
+//
+// No abre transacción: corre dentro de la del llamador, igual que el resto del
+// módulo. El `conn` que recibe es la conexión cruda de la transacción.
+async function resolverSerieEscrita(conn, { id_producto, id_deposito, numero_serie, id_usuario }) {
+  try {
+    const [r] = await conn.query(
+      `INSERT INTO compra_detalle_series
+         (id_detalle, id_producto, numero_serie, imagen_url, id_deposito_actual, estado, origen, id_usuario)
+       VALUES (NULL, ?, ?, NULL, ?, 'EN_STOCK', 'MANUAL', ?)`,
+      [id_producto, numero_serie, id_deposito, id_usuario]
+    );
+    return { id_serie: r.insertId, creada: true };
+  } catch (err) {
+    if (err.code !== 'ER_DUP_ENTRY') throw err;
+  }
+
+  // Ya existe para este producto: ver si es la que el vendedor tiene delante.
+  const [[fila]] = await conn.query(
+    `SELECT cds.id_serie, cds.estado, cds.id_deposito_actual,
+            t2.estado AS estado_transferencia, v.numero AS venta_numero
+     FROM compra_detalle_series cds
+     LEFT JOIN transferencia_detalle td ON td.id_detalle = cds.id_transferencia_detalle
+     LEFT JOIN transferencias       t2 ON t2.id_transferencia = td.id_transferencia
+     LEFT JOIN venta_detalle        vd ON vd.id_detalle = cds.id_venta_detalle
+     LEFT JOIN ventas                v ON v.id_venta = vd.id_venta
+     WHERE cds.id_producto = ? AND cds.numero_serie = ?`,
+    [id_producto, numero_serie]
+  );
+  if (!fila) throw new Error('SERIE_NO_DISPONIBLE'); // carrera: la borraron entre el INSERT y esto
+
+  if (fila.estado === 'VENDIDA')     { const e = new Error('SERIE_YA_VENDIDA');       e.venta = fila.venta_numero; throw e; }
+  if (fila.estado === 'EN_TRANSITO') throw new Error('SERIE_EN_TRANSITO');
+  if (Number(fila.id_deposito_actual) !== Number(id_deposito)) throw new Error('SERIE_EN_OTRO_DEPOSITO');
+  // Reservada por una transferencia todavía viva: no está libre para vender.
+  if (fila.estado_transferencia && !['ANULADA', 'RECIBIDA'].includes(fila.estado_transferencia)) {
+    throw new Error('SERIE_EN_TRANSITO');
+  }
+
+  return { id_serie: fila.id_serie, creada: false };
+}
+
 module.exports = {
   listarDisponibles,
   cargarManual,
+  resolverSerieEscrita,
   engancharATransferencia,
   moverATransito,
   confirmarRecepcion,
