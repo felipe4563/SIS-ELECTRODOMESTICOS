@@ -439,7 +439,11 @@ function SeriesDetalle({ series = [], maxCantidad, editable, onAgregar, onEditar
       )}
       <button
         type="button" onClick={() => setModalAbierto(true)}
-        className="mt-1.5 text-[11px] font-semibold text-amber-600 dark:text-amber-400 hover:underline"
+        className={`mt-1.5 inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] font-medium ${
+          series.length > 0
+            ? 'border border-zinc-300 dark:border-zinc-600 text-zinc-600 dark:text-zinc-300 hover:border-yellow-500 hover:text-yellow-700 dark:hover:text-yellow-400'
+            : 'border border-dashed border-yellow-500/60 text-yellow-700 dark:text-yellow-400 hover:bg-yellow-50 dark:hover:bg-yellow-400/10 hover:border-yellow-500'
+        }`}
       >
         {series.length > 0 ? `Ver series y fotos (${series.length}/${maxCantidad})` : `+ Agregar N° de serie (0/${maxCantidad})`}
       </button>
