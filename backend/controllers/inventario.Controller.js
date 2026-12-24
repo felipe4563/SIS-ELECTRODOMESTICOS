@@ -1,4 +1,5 @@
 const db     = require('../config/db');
+const productoSeries = require('../models/productoSeries');
 const getIp  = req => req.ip || req.socket?.remoteAddress || null;
 const auditLog = (userId, tabla, id, accion, ip) =>
   db.promise().query(
@@ -614,4 +615,57 @@ const getKardexFormData = async (req, res) => {
   }
 };
 
-module.exports = { getStockConsolidado, exportarStockConsolidado, getKardex, getAlertas, atenderAlerta, editarStockMinimo, getKardexFormData, getStockDeposito };
+// ── Buscar una unidad por número de serie ────────────────────────────────────
+// Para cuando alguien trae un aparato en la mano: con el número se contesta
+// dónde está esa unidad — en qué depósito, viajando en qué transferencia, o
+// vendida en qué venta y a quién. Sin filtro por sucursal: el que atiende no
+// sabe de qué sucursal salió, y el número identifica la unidad.
+//
+// Los datos comerciales de la venta (cliente, vendedor, total) se recortan si
+// el usuario no tiene ningún permiso de lectura de ventas; el número y la
+// fecha quedan siempre, porque son lo que hace falta para rastrear la unidad.
+const buscarSerie = async (req, res) => {
+  try {
+    const numero = String(req.query.numero ?? '').trim();
+    if (numero.length < 3) {
+      return res.status(400).json({ mensaje: 'Escribí al menos 3 caracteres del número de serie' });
+    }
+
+    const puedeVerVentas = ['ver_todas', 'ver_sucursal', 'ver_propias']
+      .some(a => req.ability?.can(a, 'ventas'));
+
+    const { exacto, filas } = await productoSeries.buscarPorNumero(db, { numero });
+
+    const resultados = filas.map(f => ({
+      id_serie: f.id_serie,
+      numero_serie: f.numero_serie,
+      imagen_url: f.imagen_url,
+      producto: {
+        id_producto: f.id_producto, nombre: f.producto, codigo_interno: f.codigo_interno,
+        marca: f.marca, modelo: f.modelo, color: f.color,
+      },
+      estado: f.estado,
+      deposito: f.id_deposito ? { id_deposito: f.id_deposito, nombre: f.deposito } : null,
+      transferencia: f.transf_numero
+        ? { numero: f.transf_numero, origen: f.transf_origen, destino: f.transf_destino, estado: f.transf_estado }
+        : null,
+      venta: f.id_venta
+        ? {
+            id_venta: f.id_venta, numero: f.venta_numero, fecha: f.venta_fecha,
+            estado: f.venta_estado, devolucion: f.devolucion ?? null,
+            ...(puedeVerVentas ? {
+              cliente: f.cliente || null, vendedor: f.vendedor || null, total: f.venta_total,
+            } : {}),
+          }
+        : null,
+    }));
+
+    res.json({ exacto, resultados });
+  } catch (err) {
+    console.error('[buscarSerie]', err);
+    res.status(500).json({ error: 'Error al buscar el número de serie' });
+  }
+};
+
+
+module.exports = { getStockConsolidado, exportarStockConsolidado, getKardex, getAlertas, atenderAlerta, editarStockMinimo, getKardexFormData, getStockDeposito, buscarSerie };

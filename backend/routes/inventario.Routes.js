@@ -19,6 +19,13 @@ const puedeVerInventario = checkAnyPermission([
   ['ajuste_anular',       'inventario'],
 ]);
 
+// Buscar una unidad por número de serie — va antes que cualquier ruta /:id
+// del router para que no la capture.
+router.get('/series/buscar',
+  authMiddleware,
+  checkAnyPermission([['ver', 'inventario'], ['ver_todos_depositos', 'inventario']]),
+  ctrl.buscarSerie);
+
 router.get('/form-data', authMiddleware, puedeVerInventario, ctrl.getKardexFormData);
 router.get('/stock-deposito/:id', authMiddleware, puedeVerInventario, ctrl.getStockDeposito);
 

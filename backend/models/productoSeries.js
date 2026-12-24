@@ -237,6 +237,61 @@ async function resolverSerieEscrita(conn, { id_producto, id_deposito, numero_ser
   return { id_serie: fila.id_serie, creada: false };
 }
 
+// Busca unidades por número de serie, sin filtrar por sucursal ni depósito:
+// alguien que trae un aparato a reparar no sabe de qué sucursal salió, y el
+// número es único por unidad. Primero intenta el número exacto; sólo si no
+// hay ninguna coincidencia exacta cae al "contiene" (con los comodines del
+// LIKE escapados, para que buscar '%' no devuelva todo el inventario).
+//
+// El mismo número puede aparecer en dos productos distintos (nada lo impide:
+// el índice no es único), así que siempre devuelve una lista.
+async function buscarPorNumero(db, { numero, limite = 20 }) {
+  const campos = `
+    cds.id_serie, cds.numero_serie, cds.estado, cds.imagen_url,
+    p.id_producto, p.producto, p.codigo_interno, p.modelo, p.color,
+    m.nombre AS marca,
+    dep.id_deposito, dep.nombre AS deposito,
+    t.numero AS transf_numero, t.estado AS transf_estado,
+    dori.nombre AS transf_origen, ddes.nombre AS transf_destino,
+    v.id_venta, v.numero AS venta_numero, v.fecha AS venta_fecha, v.total AS venta_total,
+    v.estado AS venta_estado,
+    TRIM(CONCAT(COALESCE(c.razon_social, ''), ' ',
+                COALESCE(c.nombres, ''), ' ', COALESCE(c.apellidos, ''))) AS cliente,
+    TRIM(CONCAT(COALESCE(u.nombres, ''), ' ', COALESCE(u.apellidos, ''))) AS vendedor,
+    (SELECT dv.estado FROM devoluciones_venta dv
+      WHERE dv.id_venta = v.id_venta AND dv.estado IN ('APROBADA', 'PENDIENTE')
+      ORDER BY FIELD(dv.estado, 'APROBADA', 'PENDIENTE') LIMIT 1) AS devolucion`;
+
+  const desde = `
+    FROM compra_detalle_series cds
+    JOIN productos p            ON p.id_producto = cds.id_producto
+    LEFT JOIN marcas m          ON m.id_marca = p.id_marca
+    LEFT JOIN depositos dep     ON dep.id_deposito = cds.id_deposito_actual
+    LEFT JOIN transferencia_detalle td ON td.id_detalle = cds.id_transferencia_detalle
+    LEFT JOIN transferencias t  ON t.id_transferencia = td.id_transferencia
+    LEFT JOIN depositos dori    ON dori.id_deposito = t.id_deposito_origen
+    LEFT JOIN depositos ddes    ON ddes.id_deposito = t.id_deposito_destino
+    LEFT JOIN venta_detalle vd  ON vd.id_detalle = cds.id_venta_detalle
+    LEFT JOIN ventas v          ON v.id_venta = vd.id_venta
+    LEFT JOIN clientes c        ON c.id_cliente = v.id_cliente
+    LEFT JOIN usuarios u        ON u.id_usuario = v.id_vendedor`;
+
+  const [exactas] = await db.promise().query(
+    `SELECT ${campos} ${desde} WHERE cds.numero_serie = ? ORDER BY cds.id_serie LIMIT ?`,
+    [numero, limite]
+  );
+  if (exactas.length) return { exacto: true, filas: exactas };
+
+  const patron = `%${numero.replace(/[\\%_]/g, c => `\\${c}`)}%`;
+  const [parecidas] = await db.promise().query(
+    `SELECT ${campos} ${desde} WHERE cds.numero_serie LIKE ? ESCAPE '\\\\'
+      ORDER BY cds.numero_serie, cds.id_serie LIMIT ?`,
+    [patron, limite]
+  );
+  return { exacto: false, filas: parecidas };
+}
+
+
 module.exports = {
   listarDisponibles,
   cargarManual,
@@ -247,4 +302,5 @@ module.exports = {
   revertirATransito,
   marcarVendida,
   revertirVenta,
+  buscarPorNumero,
 };

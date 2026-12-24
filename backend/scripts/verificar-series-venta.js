@@ -37,6 +37,7 @@ const DEPOSITO   = Number(process.env.DEPOSITO || 4);
 const SUCURSAL   = Number(process.env.SUCURSAL || 4);
 const CLIENTE    = Number(process.env.CLIENTE  || 1);
 const AJENO      = Number(process.env.AJENO    || 6);
+const PRODUCTO2  = Number(process.env.PRODUCTO2 || 6); // otro producto, para el mismo numero en dos
 
 // Para comprobar en qué estado quedó cada serie, y para borrar al final las
 // que el script crea: la API no expone ni una cosa ni la otra. El .env se
@@ -156,12 +157,19 @@ async function detalleDe(idVenta) {
 // secas borraría cualquier fila con ese prefijo, de cualquier producto y
 // cualquier origen, sin forma de recuperarla.
 async function borrarSeriesDeLaCorrida() {
+  // Una venta DEVUELTA no se puede anular, asi que su unidad queda VENDIDA:
+  // se la desengancha primero. Sólo toca filas con el prefijo de este
+  // script, que nacieron acá.
+  await db.promise().query(
+    `UPDATE compra_detalle_series SET id_venta_detalle = NULL, estado = 'EN_STOCK', id_deposito_actual = ?
+      WHERE numero_serie LIKE 'VERIF-%' AND origen = 'MANUAL' AND id_detalle IS NULL`,
+    [DEPOSITO]
+  );
   const [r] = await db.promise().query(
     `DELETE FROM compra_detalle_series
       WHERE numero_serie LIKE 'VERIF-%'
-        AND id_producto = ? AND origen = 'MANUAL' AND id_detalle IS NULL
-        AND id_venta_detalle IS NULL`,
-    [PRODUCTO]
+        AND origen = 'MANUAL' AND id_detalle IS NULL
+        AND id_venta_detalle IS NULL`
   );
   if (r.affectedRows) console.log(`  (borradas ${r.affectedRows} series de prueba)`);
 }
@@ -175,6 +183,43 @@ async function limpiar() {
   }
   await borrarSeriesDeLaCorrida();
 }
+
+// Igual que api(), pero con un token distinto al del admin — para comprobar
+// qué ve alguien con otros permisos.
+async function apiCon(tk, metodo, ruta, cuerpo) {
+  const anterior = token;
+  if (tk) token = tk;
+  try { return await api(metodo, ruta, cuerpo); }
+  finally { token = anterior; }
+}
+
+// Un rol que puede ver inventario pero ninguna venta, si existe en esta base.
+async function rolConInventarioSinVentas() {
+  const [filas] = await db.promise().query(
+    `SELECT r.id_rol
+       FROM roles r
+       JOIN rol_permiso rp ON rp.id_rol = r.id_rol
+       JOIN permisos p     ON p.id_permiso = rp.id_permiso
+      GROUP BY r.id_rol
+     HAVING SUM(p.codigo IN ('inventario.ver','inventario.ver_todos_depositos')) > 0
+        AND SUM(p.codigo LIKE 'ventas.ver\\_%') = 0
+      LIMIT 1`
+  );
+  return filas[0]?.id_rol ?? null;
+}
+
+// Un token con otro rol sobre la MISMA sesión del admin (mismo jti): no crea
+// sesiones ni usuarios, sólo cambia qué permisos resuelve el middleware.
+function tokenConRol(id_rol) {
+  const jwt = require('jsonwebtoken');
+  const payload = jwt.decode(token);
+  return jwt.sign(
+    { jti: payload.jti, id_usuario: payload.id_usuario, rol: id_rol,
+      id_sucursal: payload.id_sucursal, debe_cambiar_pass: payload.debe_cambiar_pass },
+    process.env.JWT_SECRET, { expiresIn: '10m' }
+  );
+}
+
 
 // ── Casos ─────────────────────────────────────────────────────────────────
 
@@ -339,6 +384,102 @@ async function main() {
     );
     comprobar('no quedaron unidades VENDIDA huerfanas', 0, Number(huerfanas.n));
   }
+
+  console.log('\n── Buscar una unidad por numero de serie ──');
+
+  const buscar = (numero, tk) => apiCon(tk, 'GET', `/api/inventario/series/buscar?numero=${encodeURIComponent(numero)}`);
+
+  // Una unidad EN_STOCK: se crea vendiendola y anulando la venta, que la
+  // devuelve al deposito.
+  const bStock = nuevoNumero();
+  const vStock = await crearVenta([item(1, { series_nuevas: [bStock] })]);
+  if (vStock.status === 201) {
+    await api('POST', `/api/ventas/${vStock.json.id_venta ?? vStock.json.id}/anular`, { motivo: 'verificación automática' });
+  }
+  const rStock = await buscar(bStock);
+  comprobar('buscar una unidad en stock responde 200', 200, rStock.status, rStock.json);
+  comprobar('el numero exacto da un solo resultado', 1, (rStock.json?.resultados ?? []).length);
+  comprobar('marcado como exacto', true, rStock.json?.exacto);
+  comprobar('viene el deposito donde esta', DEPOSITO, rStock.json?.resultados?.[0]?.deposito?.id_deposito);
+  comprobar('sin bloque de venta', null, rStock.json?.resultados?.[0]?.venta);
+  comprobar('viene el producto', PRODUCTO, rStock.json?.resultados?.[0]?.producto?.id_producto);
+
+  // Una unidad VENDIDA en una venta emitida.
+  const bVend = nuevoNumero();
+  const vVend = await crearVenta([item(1, { series_nuevas: [bVend] })]);
+  if (vVend.status !== 201) abortar(`no se pudo crear la venta del caso vendida (HTTP ${vVend.status})`);
+  const idVend = vVend.json.id_venta ?? vVend.json.id;
+  await api('POST', `/api/ventas/${idVend}/emitir`, {});
+  const { json: ventaVend } = await api('GET', `/api/ventas/${idVend}`);
+  const rVend = await buscar(bVend);
+  const resVend = rVend.json?.resultados?.[0];
+  comprobar('la vendida figura como VENDIDA', 'VENDIDA', resVend?.estado);
+  comprobar('con el numero de la venta', ventaVend?.numero, resVend?.venta?.numero);
+  comprobar('y con el cliente, que el admin puede ver', true, Boolean(resVend?.venta?.cliente));
+  comprobar('sin devolucion todavia', null, resVend?.venta?.devolucion);
+
+  // Con un token de un rol con permiso de inventario pero ninguno de lectura
+  // de ventas, los datos comerciales no viajan. Se firma sobre la MISMA
+  // sesion del admin (mismo jti) cambiando solo el rol: no escribe nada.
+  const rolSinVentas = await rolConInventarioSinVentas();
+  if (rolSinVentas) {
+    const tkSinVentas = tokenConRol(rolSinVentas);
+    const rSin = await buscar(bVend, tkSinVentas);
+    const vSin = rSin.json?.resultados?.[0]?.venta;
+    comprobar('sin permiso de ventas igual encuentra la unidad', 200, rSin.status, rSin.json);
+    comprobar('y le dice en que venta salio', ventaVend?.numero, vSin?.numero);
+    comprobar('pero sin cliente', true, vSin !== undefined && vSin !== null && !('cliente' in vSin));
+    comprobar('sin vendedor', true, vSin !== undefined && vSin !== null && !('vendedor' in vSin));
+    comprobar('y sin total', true, vSin !== undefined && vSin !== null && !('total' in vSin));
+  }
+
+  // Una devolucion viva sobre esa venta se avisa; una rechazada no.
+  const dev = await api('POST', `/api/ventas/${idVend}/devoluciones`, {
+    motivo: 'verificación automática', items: [{ id_producto: PRODUCTO, cantidad: 1 }],
+  });
+  if (dev.status === 201 || dev.status === 200) {
+    const idDev = dev.json.id_devolucion ?? dev.json.id;
+    const rDev = await buscar(bVend);
+    // crearDevolucion las inserta ya APROBADA (la devolucion directa no pasa
+    // por aprobacion); la rechazada se simula en la base, porque por API no
+    // se puede rechazar una que ya esta aprobada.
+    comprobar('avisa la devolucion de la venta', 'APROBADA', rDev.json?.resultados?.[0]?.venta?.devolucion);
+    await db.promise().query(`UPDATE devoluciones_venta SET estado = 'RECHAZADA' WHERE id_devolucion = ?`, [idDev]);
+    const rRech = await buscar(bVend);
+    comprobar('una devolucion rechazada no se avisa', null, rRech.json?.resultados?.[0]?.venta?.devolucion);
+  } else {
+    comprobar('se pudo crear la devolucion de prueba', 201, dev.status, dev.json);
+  }
+
+  // El mismo numero en dos productos distintos: dos resultados.
+  const bDoble = nuevoNumero();
+  const vD1 = await crearVenta([item(1, { series_nuevas: [bDoble] })]);
+  const vD2 = await crearVenta([{ id_producto: PRODUCTO2, cantidad: 1, precio_unitario: 100, series_nuevas: [bDoble] }]);
+  comprobar('el mismo numero se acepta en otro producto', 201, vD2.status, vD2.json);
+  if (vD1.status === 201 && vD2.status === 201) {
+    const rDoble = await buscar(bDoble);
+    comprobar('el mismo numero en dos productos da dos resultados', 2, (rDoble.json?.resultados ?? []).length);
+    const prods = (rDoble.json?.resultados ?? []).map(r => r.producto.id_producto).sort((a, b) => a - b);
+    comprobar('y son de los dos productos', [PRODUCTO, PRODUCTO2].sort((a, b) => a - b).join('|'), prods.join('|'));
+  }
+
+  // Un trozo del numero: ya no es exacto, pero encuentra por "contiene".
+  const rParcial = await buscar(PREFIJO);
+  comprobar('un trozo del numero no es exacto', false, rParcial.json?.exacto);
+  comprobar('y encuentra por contiene', true, (rParcial.json?.resultados ?? []).length > 0);
+
+  // Los comodines del LIKE van escapados: '%' no devuelve el inventario entero.
+  const rComodin = await buscar('%%%');
+  comprobar('buscar comodines no devuelve todo', 0, (rComodin.json?.resultados ?? []).length);
+
+  // Menos de 3 caracteres: 400.
+  const rCorto = await buscar('ab');
+  comprobar('menos de 3 caracteres se rechaza', 400, rCorto.status, rCorto.json);
+
+  // Un numero que no existe: lista vacia, no 404.
+  const rNada = await buscar('NO-EXISTE-ESTE-NUMERO-XYZ');
+  comprobar('un numero inexistente responde 200', 200, rNada.status, rNada.json);
+  comprobar('con la lista vacia', 0, (rNada.json?.resultados ?? []).length);
 
   console.log('\n── Anular devuelve las unidades ──');
 
