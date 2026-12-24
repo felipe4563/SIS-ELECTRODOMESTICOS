@@ -631,8 +631,19 @@ const buscarSerie = async (req, res) => {
       return res.status(400).json({ mensaje: 'Escribí al menos 3 caracteres del número de serie' });
     }
 
-    const puedeVerVentas = ['ver_todas', 'ver_sucursal', 'ver_propias']
-      .some(a => req.ability?.can(a, 'ventas'));
+    // Los datos comerciales se muestran sólo si el usuario podría abrir esa
+    // venta: el mismo alcance que getVenta. El buscador cruza sucursales a
+    // propósito (quien atiende no sabe de dónde salió el aparato), pero eso
+    // no puede convertirse en una puerta para leer las ventas de otros.
+    const verTodas    = req.ability?.can('ver_todas',    'ventas');
+    const verSucursal = req.ability?.can('ver_sucursal', 'ventas');
+    const verPropias  = req.ability?.can('ver_propias',  'ventas');
+    const alcanzaLaVenta = f => {
+      if (verTodas) return true;
+      if (verSucursal) return f.venta_sucursal === req.user.id_sucursal;
+      if (verPropias) return f.venta_vendedor === req.user.id_usuario;
+      return false;
+    };
 
     const { exacto, filas } = await productoSeries.buscarPorNumero(db, { numero });
 
@@ -653,7 +664,7 @@ const buscarSerie = async (req, res) => {
         ? {
             id_venta: f.id_venta, numero: f.venta_numero, fecha: f.venta_fecha,
             estado: f.venta_estado, devolucion: f.devolucion ?? null,
-            ...(puedeVerVentas ? {
+            ...(alcanzaLaVenta(f) ? {
               cliente: f.cliente || null, vendedor: f.vendedor || null, total: f.venta_total,
             } : {}),
           }

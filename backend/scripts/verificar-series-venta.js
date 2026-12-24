@@ -210,14 +210,41 @@ async function rolConInventarioSinVentas() {
 
 // Un token con otro rol sobre la MISMA sesión del admin (mismo jti): no crea
 // sesiones ni usuarios, sólo cambia qué permisos resuelve el middleware.
-function tokenConRol(id_rol) {
+function tokenConRol(id_rol, id_usuario) {
   const jwt = require('jsonwebtoken');
   const payload = jwt.decode(token);
   return jwt.sign(
-    { jti: payload.jti, id_usuario: payload.id_usuario, rol: id_rol,
+    { jti: payload.jti, id_usuario: id_usuario ?? payload.id_usuario, rol: id_rol,
       id_sucursal: payload.id_sucursal, debe_cambiar_pass: payload.debe_cambiar_pass },
     process.env.JWT_SECRET, { expiresIn: '10m' }
   );
+}
+
+
+// Un rol que puede leer ventas pero solo las propias, si existe en esta base.
+async function rolConVentasPropias() {
+  const [filas] = await db.promise().query(
+    `SELECT r.id_rol
+       FROM roles r
+       JOIN rol_permiso rp ON rp.id_rol = r.id_rol
+       JOIN permisos p     ON p.id_permiso = rp.id_permiso
+      GROUP BY r.id_rol
+     HAVING SUM(p.codigo = 'ventas.ver_propias') > 0
+        AND SUM(p.codigo IN ('ventas.ver_todas','ventas.ver_sucursal')) = 0
+        AND SUM(p.codigo IN ('ventas.crear_menor','ventas.crear_mayor','ventas.editar_borrador')) > 0
+      LIMIT 1`
+  );
+  return filas[0]?.id_rol ?? null;
+}
+
+// Otro usuario activo cualquiera, distinto del que inició sesión: para pedir
+// como alguien que no es el vendedor de las ventas de prueba.
+async function otroUsuarioId() {
+  const yo = require('jsonwebtoken').decode(token)?.id_usuario;
+  const [filas] = await db.promise().query(
+    `SELECT id_usuario FROM usuarios WHERE activo = 1 AND id_usuario <> ? LIMIT 1`, [yo]
+  );
+  return filas[0]?.id_usuario ?? null;
 }
 
 
@@ -480,6 +507,87 @@ async function main() {
   const rNada = await buscar('NO-EXISTE-ESTE-NUMERO-XYZ');
   comprobar('un numero inexistente responde 200', 200, rNada.status, rNada.json);
   comprobar('con la lista vacia', 0, (rNada.json?.resultados ?? []).length);
+
+  console.log('\n── Arreglos del review final ──');
+
+  // (1) El texto viejo cargado a mano no se pierde sin dejar rastro: queda en
+  // la auditoria con datos_antes.
+  const vTexto = await crearVenta([item(2)]);
+  if (vTexto.status === 201) {
+    const idTexto = vTexto.json.id_venta ?? vTexto.json.id;
+    await api('POST', `/api/ventas/${idTexto}/emitir`, {});
+    const detTexto = await detalleDe(idTexto);
+    const lineaTexto = detTexto.detalle[0];
+    await db.promise().query(
+      `UPDATE venta_detalle SET numero_serie = 'TEXTO-VIEJO-A, TEXTO-VIEJO-B' WHERE id_detalle = ?`,
+      [lineaTexto.id_detalle]
+    );
+    const pTexto = await api('POST', `/api/ventas/detalle/${lineaTexto.id_detalle}/series`, { numero_serie: nuevoNumero() });
+    comprobar('agregar sobre una linea con texto viejo', 201, pTexto.status, pTexto.json);
+    const [[aud]] = await db.promise().query(
+      `SELECT datos_antes FROM auditoria
+        WHERE tabla = 'venta_detalle' AND id_registro = ? AND datos_antes IS NOT NULL
+        ORDER BY id_auditoria DESC LIMIT 1`, [String(lineaTexto.id_detalle)]
+    );
+    comprobar('el texto que se piso quedo en la auditoria', true,
+      Boolean(aud?.datos_antes?.includes('TEXTO-VIEJO-A')), aud);
+  }
+
+  // (3) El texto de la columna no puede pasar de 255 caracteres: la base no
+  // es estricta y lo cortaria a la mitad de un numero.
+  const vLargo = await crearVenta([item(4)]);
+  if (vLargo.status === 201) {
+    const idLargo = vLargo.json.id_venta ?? vLargo.json.id;
+    await api('POST', `/api/ventas/${idLargo}/emitir`, {});
+    const lineaLargo = (await detalleDe(idLargo)).detalle[0];
+    let ultimo = null;
+    for (let i = 0; i < 4; i++) {
+      ultimo = await api('POST', `/api/ventas/detalle/${lineaLargo.id_detalle}/series`,
+        { numero_serie: `${PREFIJO}-L${i}-${'X'.repeat(47)}` });
+    }
+    comprobar('el cuarto numero largo se rechaza en vez de cortarse', 400, ultimo.status, ultimo.json);
+    const [[fila]] = await db.promise().query(
+      `SELECT numero_serie FROM venta_detalle WHERE id_detalle = ?`, [lineaLargo.id_detalle]
+    );
+    comprobar('y lo guardado entra en la columna', true, (fila.numero_serie ?? '').length <= 255);
+  }
+
+  // (4) Los endpoints de series respetan el alcance de la venta: alguien con
+  // ver_propias no puede tocar la venta de otro vendedor.
+  const rolPropias = await rolConVentasPropias();
+  const OTRO_USUARIO = await otroUsuarioId();
+  if (rolPropias && OTRO_USUARIO) {
+    const vAjena = await crearVenta([item(1)]);
+    if (vAjena.status === 201) {
+      const idAjena = vAjena.json.id_venta ?? vAjena.json.id;
+      await api('POST', `/api/ventas/${idAjena}/emitir`, {});
+      const lineaAjena = (await detalleDe(idAjena)).detalle[0];
+      // El vendedor de la venta es el admin; se pide con un token de otro
+      // usuario del rol que solo ve lo propio.
+      const tkPropias = tokenConRol(rolPropias, OTRO_USUARIO);
+      const pAjena = await apiCon(tkPropias, 'POST', `/api/ventas/detalle/${lineaAjena.id_detalle}/series`,
+        { numero_serie: nuevoNumero() });
+      comprobar('no se puede agregar una serie a la venta de otro', 403, pAjena.status, pAjena.json);
+      const dAjena = await apiCon(tkPropias, 'DELETE', `/api/ventas/detalle/${lineaAjena.id_detalle}/series/1`);
+      comprobar('ni quitarla', 403, dAjena.status, dAjena.json);
+    }
+  }
+
+  // (2) El buscador no muestra datos comerciales de una venta que el usuario
+  // no podria abrir: con ver_propias y sin ser el vendedor, no viajan.
+  if (rolPropias && OTRO_USUARIO) {
+    const bAjeno = nuevoNumero();
+    const vB = await crearVenta([item(1, { series_nuevas: [bAjeno] })]);
+    if (vB.status === 201) {
+      await api('POST', `/api/ventas/${vB.json.id_venta ?? vB.json.id}/emitir`, {});
+      const rB = await apiCon(tokenConRol(rolPropias, OTRO_USUARIO), 'GET',
+        `/api/inventario/series/buscar?numero=${encodeURIComponent(bAjeno)}`);
+      const vista = rB.json?.resultados?.[0]?.venta;
+      comprobar('el buscador igual encuentra la unidad vendida por otro', 'VENDIDA', rB.json?.resultados?.[0]?.estado);
+      comprobar('pero sin el cliente de una venta que no podria abrir', true,
+        vista !== undefined && vista !== null && !('cliente' in vista), vista);
+    }
+  }
 
   console.log('\n── Anular devuelve las unidades ──');
 

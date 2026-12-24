@@ -14,6 +14,14 @@ function mensajeDeSerieEscrita(err) {
 }
 const getIp = req => req.ip || req.socket?.remoteAddress || null;
 
+// Igual que auditLog pero guardando lo que había antes: se usa cuando un
+// dato cargado a mano se pisa, para que no desaparezca sin rastro.
+const auditLogConPrevio = (userId, tabla, id, accion, ip, antes) =>
+  db.promise().query(
+    `INSERT INTO auditoria (id_usuario, tabla, id_registro, accion, ip_origen, datos_antes) VALUES (?,?,?,?,?,?)`,
+    [userId, tabla, String(id), accion, ip, JSON.stringify(antes)]
+  ).catch(e => console.error('[auditLog]', accion, tabla, e.message));
+
 const auditLog = (userId, tabla, id, accion, ip) =>
   db.promise().query(
     `INSERT INTO auditoria (id_usuario, tabla, id_registro, accion, ip_origen) VALUES (?,?,?,?,?)`,
@@ -2033,6 +2041,11 @@ const actualizarSerie = async (req, res) => {
 
 // Lee las series enganchadas a una línea y reescribe el texto de
 // venta_detalle.numero_serie con todas ellas, en orden de id_serie.
+// venta_detalle.numero_serie es varchar(255) y el servidor no corre en modo
+// estricto: un texto más largo se guardaría cortado a la mitad de un número,
+// sin error. Por eso el tope se valida acá y el llamador responde 400.
+const LARGO_TEXTO_SERIES = 255;
+
 async function refrescarTextoDeSeries(conn, id_detalle) {
   const [rows] = await conn.query(
     `SELECT numero_serie FROM compra_detalle_series
@@ -2040,8 +2053,25 @@ async function refrescarTextoDeSeries(conn, id_detalle) {
     [id_detalle]
   );
   const texto = textoDeSeries(rows.map(r => r.numero_serie));
+  if (texto && texto.length > LARGO_TEXTO_SERIES) throw new Error("TEXTO_SERIES_MUY_LARGO");
+  const [[previo]] = await conn.query(
+    `SELECT numero_serie FROM venta_detalle WHERE id_detalle = ?`, [id_detalle]
+  );
   await conn.query(`UPDATE venta_detalle SET numero_serie = ? WHERE id_detalle = ?`, [texto, id_detalle]);
-  return texto;
+  return { texto, previo: previo?.numero_serie ?? null };
+}
+
+// Alcance de la venta, igual que getVenta: quien solo ve lo propio no puede
+// tocar las series de la venta de otro vendedor, y quien ve su sucursal no
+// puede tocar las de otra. Devuelve el mensaje de error, o null si puede.
+function fueraDeAlcance(req, venta) {
+  const verTodas    = req.ability.can('ver_todas',    'ventas');
+  const verSucursal = req.ability.can('ver_sucursal', 'ventas');
+  if (verTodas) return null;
+  if (verSucursal) {
+    return venta.id_sucursal === req.user.id_sucursal ? null : 'No tenés acceso a esta venta';
+  }
+  return venta.id_vendedor === req.user.id_usuario ? null : 'No tenés acceso a esta venta';
 }
 
 const agregarSerieAVentaDetalle = async (req, res) => {
@@ -2069,13 +2099,19 @@ const agregarSerieAVentaDetalle = async (req, res) => {
       await conn.beginTransaction();
 
       const [[det]] = await conn.query(
-        `SELECT vd.id_detalle, vd.id_producto, vd.cantidad, v.id_deposito, v.estado AS venta_estado
+        `SELECT vd.id_detalle, vd.id_producto, vd.cantidad, v.id_deposito, v.estado AS venta_estado,
+                v.id_sucursal, v.id_vendedor
          FROM venta_detalle vd JOIN ventas v ON v.id_venta = vd.id_venta
          WHERE vd.id_detalle = ? FOR UPDATE`, [id_detalle]
       );
       if (!det) {
         await conn.rollback().catch(() => {});
         return res.status(404).json({ mensaje: 'Detalle no encontrado' });
+      }
+      const sinAlcance = fueraDeAlcance(req, det);
+      if (sinAlcance) {
+        await conn.rollback().catch(() => {});
+        return res.status(403).json({ mensaje: sinAlcance });
       }
       // En una venta ANULADA/DEVUELTA la unidad quedaría VENDIDA ligada a una
       // venta muerta (anularVenta ya corrió y no vuelve a correr), perdiéndose
@@ -2119,10 +2155,18 @@ const agregarSerieAVentaDetalle = async (req, res) => {
         idSerie: idSerieFinal, idProducto: det.id_producto,
         idDeposito: det.id_deposito, idVentaDetalle: id_detalle,
       });
-      const numeroSerie = await refrescarTextoDeSeries(conn, id_detalle);
+      const { texto: numeroSerie, previo } = await refrescarTextoDeSeries(conn, id_detalle);
+      // El texto viejo cargado a mano (sin unidades detrás) se pierde al
+      // reescribir la columna: queda guardado en la auditoría.
+      const pisoTextoViejo = Boolean(previo) && yaRows.length === 0;
 
       await conn.commit();
-      await auditLog(req.user.id_usuario, 'venta_detalle', id_detalle, 'UPDATE', getIp(req));
+      if (pisoTextoViejo) {
+        await auditLogConPrevio(req.user.id_usuario, 'venta_detalle', id_detalle, 'UPDATE', getIp(req),
+          { numero_serie: previo });
+      } else {
+        await auditLog(req.user.id_usuario, 'venta_detalle', id_detalle, 'UPDATE', getIp(req));
+      }
       return res.status(201).json({
         id_serie: idSerieFinal, numero_serie: numeroSerie,
         mensaje: 'Número de serie agregado correctamente',
@@ -2131,6 +2175,9 @@ const agregarSerieAVentaDetalle = async (req, res) => {
       await conn.rollback().catch(() => {});
       if (err.message === 'SERIE_NO_DISPONIBLE') {
         return res.status(409).json({ mensaje: 'Esa serie ya no está disponible, volvé a elegir' });
+      }
+      if (err.message === 'TEXTO_SERIES_MUY_LARGO') {
+        return res.status(400).json({ mensaje: 'No entran más números de serie en esta línea: el texto de la factura llegó al límite' });
       }
       if (err instanceof ApiError) return res.status(err.status).json({ mensaje: err.mensaje });
       throw err;
@@ -2156,13 +2203,19 @@ const quitarSerieDeVentaDetalle = async (req, res) => {
       await conn.beginTransaction();
 
       const [[det]] = await conn.query(
-        `SELECT vd.id_detalle, v.id_deposito, v.estado AS venta_estado
+        `SELECT vd.id_detalle, v.id_deposito, v.estado AS venta_estado,
+                v.id_sucursal, v.id_vendedor
          FROM venta_detalle vd JOIN ventas v ON v.id_venta = vd.id_venta
          WHERE vd.id_detalle = ? FOR UPDATE`, [id_detalle]
       );
       if (!det) {
         await conn.rollback().catch(() => {});
         return res.status(404).json({ mensaje: 'Detalle no encontrado' });
+      }
+      const sinAlcance = fueraDeAlcance(req, det);
+      if (sinAlcance) {
+        await conn.rollback().catch(() => {});
+        return res.status(403).json({ mensaje: sinAlcance });
       }
       if (['ANULADA', 'DEVUELTA'].includes(det.venta_estado)) {
         await conn.rollback().catch(() => {});
@@ -2187,7 +2240,7 @@ const quitarSerieDeVentaDetalle = async (req, res) => {
       // atrás. Un número tipeado mal queda como una unidad EN_STOCK visible en
       // el inventario, que se puede corregir desde ahí.
       await productoSeries.revertirVenta(dbTx(conn), [idSerieNum], { id_deposito_destino: det.id_deposito });
-      const numeroSerie = await refrescarTextoDeSeries(conn, id_detalle);
+      const { texto: numeroSerie } = await refrescarTextoDeSeries(conn, id_detalle);
 
       await conn.commit();
       await auditLog(req.user.id_usuario, 'venta_detalle', id_detalle, 'UPDATE', getIp(req));

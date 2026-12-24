@@ -295,9 +295,14 @@ function SeriesDeLinea({
               cancelar
             </button>
           </div>
+          {!editando && textoSuelto && (
+            <p className="text-[10px] text-yellow-700 dark:text-yellow-400">
+              Al guardar, el texto «{textoSuelto}» que estaba cargado a mano se reemplaza por los números de serie de las unidades.
+            </p>
+          )}
           {cargandoDisp ? (
             <p className="text-[10px] text-zinc-400">Cargando series…</p>
-          ) : opciones.length > 0 && (
+          ) : opciones.length > 0 && (!editando || Math.floor(Number(d.cantidad)) === 1) && (
             <select
               value={idElegida ?? ''}
               onChange={e => {

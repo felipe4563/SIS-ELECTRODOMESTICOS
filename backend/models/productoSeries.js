@@ -254,7 +254,7 @@ async function buscarPorNumero(db, { numero, limite = 20 }) {
     t.numero AS transf_numero, t.estado AS transf_estado,
     dori.nombre AS transf_origen, ddes.nombre AS transf_destino,
     v.id_venta, v.numero AS venta_numero, v.fecha AS venta_fecha, v.total AS venta_total,
-    v.estado AS venta_estado,
+    v.estado AS venta_estado, v.id_sucursal AS venta_sucursal, v.id_vendedor AS venta_vendedor,
     TRIM(CONCAT(COALESCE(c.razon_social, ''), ' ',
                 COALESCE(c.nombres, ''), ' ', COALESCE(c.apellidos, ''))) AS cliente,
     TRIM(CONCAT(COALESCE(u.nombres, ''), ' ', COALESCE(u.apellidos, ''))) AS vendedor,
