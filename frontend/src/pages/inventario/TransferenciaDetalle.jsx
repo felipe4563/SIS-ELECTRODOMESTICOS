@@ -274,25 +274,45 @@ export default function TransferenciaDetalle() {
     });
   };
 
-  // Agrega UNA serie a la línea, escrita o elegida. Es el camino de una
-  // transferencia ya emitida: el PUT general que usa guardarSeriesModal el
-  // backend sólo lo acepta en BORRADOR.
+  // Agrega UNA serie a la línea, escrita o elegida.
+  //
+  // En una transferencia emitida es el único camino: el PUT general que usa
+  // guardarSeriesModal el backend sólo lo acepta en BORRADOR. En borrador se
+  // usa sólo para escribir un número nuevo — el marcar y desmarcar sigue yendo
+  // por el PUT —, y por eso ahí el modal no se cierra: la serie recién creada
+  // se suma a la lista y queda marcada, para que el Guardar de siempre la
+  // conserve en vez de soltarla.
   const agregarSerie = async (payload) => {
     if (!modalSeries) return;
-    setModalSeries(prev => ({ ...prev, guardando: true, error: '' }));
+    setModalSeries(prev => prev ? { ...prev, guardando: true, error: '' } : prev);
     try {
-      await transferenciasService.agregarSerieDetalle(id, modalSeries.id_detalle, {
+      const { data } = await transferenciasService.agregarSerieDetalle(id, modalSeries.id_detalle, {
         ...payload,
         ubicacion: modalSeries.ubicacion,
       });
-      setModalSeries(null);
+      if (modalSeries.emitida) {
+        setModalSeries(null);
+        await cargar();
+        return;
+      }
+      const nueva = { id_serie: data.id_serie, numero_serie: data.numero_serie, escrita_a_mano: true };
+      setModalSeries(prev => prev ? {
+        ...prev,
+        guardando: false,
+        numeroNuevo: '',
+        disponibles: prev.disponibles.some(s => s.id_serie === nueva.id_serie) ? prev.disponibles : [...prev.disponibles, nueva],
+        seleccion:   prev.seleccion.includes(nueva.id_serie)                   ? prev.seleccion   : [...prev.seleccion, nueva.id_serie],
+        yaCargadas:  prev.yaCargadas.some(s => s.id_serie === nueva.id_serie)  ? prev.yaCargadas  : [...prev.yaCargadas, nueva],
+      } : prev);
+      // El modal queda abierto, pero los chips de series de la pantalla de
+      // atrás salen de trf: sin esto muestran lo de antes.
       await cargar();
     } catch (err) {
-      setModalSeries(prev => ({
+      setModalSeries(prev => prev ? {
         ...prev,
         guardando: false,
         error: err.response?.data?.mensaje ?? 'Error al agregar el número de serie',
-      }));
+      } : prev);
     }
   };
 
@@ -304,7 +324,19 @@ export default function TransferenciaDetalle() {
     setModalSeries(prev => prev ? { ...prev, guardando: true, error: '' } : prev);
     try {
       await transferenciasService.quitarSerieDetalle(id, modalSeries.id_detalle, idSerie);
-      setModalSeries(null);
+      if (modalSeries.emitida) {
+        setModalSeries(null);
+        await cargar();
+        return;
+      }
+      // En borrador el modal queda abierto, igual que al agregar.
+      setModalSeries(prev => prev ? {
+        ...prev,
+        guardando: false,
+        seleccion:   prev.seleccion.filter(x => x !== idSerie),
+        yaCargadas:  prev.yaCargadas.filter(s => s.id_serie !== idSerie),
+        disponibles: prev.disponibles.filter(s => s.id_serie !== idSerie),
+      } : prev);
       await cargar();
     } catch (err) {
       setModalSeries(prev => prev ? {
@@ -314,6 +346,22 @@ export default function TransferenciaDetalle() {
       } : prev);
     }
   };
+
+  // Qué series ofrece quitar el modal. En una transferencia emitida, todas las
+  // cargadas: es el único camino para sacarlas. En borrador, sólo las escritas
+  // a mano — las que vinieron de una compra se sacan desmarcándolas, y Quitar
+  // ni siquiera las borraría, sólo las desengancharía (igual que desmarcar).
+  const seriesQuitables = !modalSeries ? []
+    : modalSeries.emitida ? modalSeries.yaCargadas
+    : modalSeries.yaCargadas.filter(s => s.escrita_a_mano);
+
+  // Sólo en borrador, donde la línea entera es una sola ubicación (el origen)
+  // y el tope es la cantidad pedida. En una emitida el cupo es por ubicación y
+  // no se puede deducir de este contador: ahí decide el servidor.
+  // Cuenta el máximo entre lo marcado sin guardar y lo ya enganchado en la
+  // base, que es contra lo que mide el servidor.
+  const lineaLlena = !modalSeries || modalSeries.emitida ? false
+    : Math.max(modalSeries.seleccion.length, modalSeries.yaCargadas.length) >= Number(modalSeries.cantidad);
 
   // Cambiar de ubicación cambia el depósito donde buscar las series elegibles.
   const cambiarUbicacion = async (ubicacion) => {
@@ -998,7 +1046,7 @@ export default function TransferenciaDetalle() {
             <p className="text-sm text-zinc-600 dark:text-zinc-400">
               {modalSeries.emitida
                 ? `Agregá un número de serie a esta línea (${modalSeries.yaCargadas.length}/${fmtCant(modalSeries.cantidad)} cargadas).`
-                : `Elegí hasta ${fmtCant(modalSeries.cantidad)} serie(s) para esta línea.`}
+                : `Elegí o escribí hasta ${fmtCant(modalSeries.cantidad)} serie(s) para esta línea.`}
             </p>
 
             {modalSeries.emitida && modalSeries.ubicDisp.length === 0 && (
@@ -1028,17 +1076,23 @@ export default function TransferenciaDetalle() {
               </div>
             )}
 
-            {modalSeries.emitida && modalSeries.ubicDisp.length > 0 && (
+            {modalSeries.ubicDisp.length > 0 && (
               <div>
                 <p className="text-xs font-medium text-zinc-500 dark:text-zinc-400 mb-1">Escribir el número de serie</p>
                 <div className="flex gap-2">
                   <input value={modalSeries.numeroNuevo}
                     onChange={e => setModalSeries(prev => ({ ...prev, numeroNuevo: e.target.value }))}
+                    onKeyDown={e => {
+                      if (e.key !== 'Enter' || lineaLlena || !modalSeries.numeroNuevo.trim()) return;
+                      e.preventDefault();
+                      agregarSerie({ numero_serie: modalSeries.numeroNuevo.trim() });
+                    }}
                     placeholder="Ej. SN-123456"
-                    className="flex-1 px-3 py-2 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-sm font-mono text-zinc-800 dark:text-zinc-200" />
+                    disabled={lineaLlena}
+                    className="flex-1 px-3 py-2 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 disabled:opacity-50 text-sm font-mono text-zinc-800 dark:text-zinc-200" />
                   <button type="button"
                     onClick={() => agregarSerie({ numero_serie: modalSeries.numeroNuevo.trim() })}
-                    disabled={modalSeries.guardando || !modalSeries.numeroNuevo.trim()}
+                    disabled={modalSeries.guardando || lineaLlena || !modalSeries.numeroNuevo.trim()}
                     className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 disabled:opacity-60 text-white font-semibold text-sm transition-colors">
                     Agregar
                   </button>
@@ -1048,13 +1102,25 @@ export default function TransferenciaDetalle() {
                     Una unidad que ya salió no tiene series libres para elegir: hay que escribir el número.
                   </p>
                 )}
+                {!modalSeries.emitida && !lineaLlena && (
+                  <p className="mt-1 text-[11px] text-zinc-400 dark:text-zinc-500">
+                    El número se crea apenas lo agregás y queda marcado abajo, aunque todavía no guardes.
+                  </p>
+                )}
+                {lineaLlena && (
+                  <p className="mt-1 text-[11px] text-zinc-400 dark:text-zinc-500">
+                    Ya hay una serie por cada unidad: quitá una para escribir otra.
+                  </p>
+                )}
               </div>
             )}
-            {modalSeries.emitida && modalSeries.yaCargadas.length > 0 && (
+            {seriesQuitables.length > 0 && (
               <div>
-                <p className="text-xs font-medium text-zinc-500 dark:text-zinc-400 mb-1">Ya cargadas en esta línea</p>
+                <p className="text-xs font-medium text-zinc-500 dark:text-zinc-400 mb-1">
+                  {modalSeries.emitida ? 'Ya cargadas en esta línea' : 'Números escritos a mano'}
+                </p>
                 <div className="max-h-40 overflow-y-auto space-y-1 border border-zinc-200 dark:border-zinc-700 rounded-xl p-2">
-                  {modalSeries.yaCargadas.map(s => (
+                  {seriesQuitables.map(s => (
                     <div key={s.id_serie}
                       className="flex items-center justify-between gap-2 text-sm px-2 py-1.5 rounded-lg hover:bg-zinc-50 dark:hover:bg-zinc-800">
                       <span className="font-mono text-zinc-700 dark:text-zinc-300">{s.numero_serie}</span>

@@ -312,6 +312,32 @@ async function main() {
 
   void idOtra;
 
+  console.log('\nEscribir un número en una transferencia en BORRADOR:');
+
+  // El caso que trajo el usuario: una transferencia recién armada, con un
+  // producto que todavía no tiene ninguna serie cargada en ningún depósito.
+  // En borrador la unidad sólo puede estar en el origen y el cupo es todo lo
+  // pedido, así que entran las 2.
+  const idB = await crearTransferencia(2);
+  const { estado: estadoB, linea: lineaB } = await detalleDe(idB);
+  comprobar('la transferencia nueva arranca en BORRADOR', 'BORRADOR', estadoB);
+  const rutaB = `/api/inventario/transferencias/${idB}/detalle/${lineaB.id_detalle}/series`;
+
+  const b1 = await api('POST', rutaB, { numero_serie: `${PREFIJO}-B1`, ubicacion: 'ORIGEN' });
+  comprobar('escribir un número en BORRADOR', 201, b1.status, b1.json);
+
+  const b2 = await api('POST', rutaB, { numero_serie: `${PREFIJO}-B2`, ubicacion: 'TRANSITO' });
+  comprobar('en BORRADOR no hay ubicación TRANSITO', 400, b2.status, b2.json);
+
+  // La pantalla necesita saber cuáles se escribieron a mano: son las únicas
+  // que Quitar puede borrar, y por eso son las únicas que ofrece quitar.
+  const { linea: lineaBTras } = await detalleDe(idB);
+  const escrita = (lineaBTras.series ?? []).find(s => s.id_serie === b1.json?.id_serie);
+  comprobar('la serie escrita viene marcada como escrita_a_mano', true, escrita?.escrita_a_mano, lineaBTras.series);
+
+  const b3 = await api('DELETE', `${rutaB}/${b1.json?.id_serie}`);
+  comprobar('quitar en BORRADOR una serie escrita a mano', 200, b3.status, b3.json);
+
   console.log('\nDónde queda cada serie escrita:');
 
   // Escenario 2: 2 unidades, despachadas las 2 y recibida 1 → PARCIAL, que es

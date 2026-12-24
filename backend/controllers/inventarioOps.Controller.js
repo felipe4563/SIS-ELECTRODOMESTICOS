@@ -216,7 +216,8 @@ const getTransferencia = async (req, res) => {
     // no sabe qué series tenía reservadas cada línea y al guardar las suelta.
     if (detalle.length) {
       const [seriesRows] = await db.promise().query(
-        `SELECT id_serie, numero_serie, estado, id_transferencia_detalle, id_deposito_actual
+        `SELECT id_serie, numero_serie, estado, id_transferencia_detalle, id_deposito_actual,
+                origen, id_detalle AS id_compra_detalle
          FROM compra_detalle_series
          WHERE id_transferencia_detalle IN (?)
          ORDER BY id_serie`,
@@ -226,7 +227,14 @@ const getTransferencia = async (req, res) => {
       for (const s of seriesRows) {
         const k = String(s.id_transferencia_detalle);
         if (!porDetalle.has(k)) porDetalle.set(k, []);
-        porDetalle.get(k).push({ id_serie: s.id_serie, numero_serie: s.numero_serie, estado: s.estado, id_deposito_actual: s.id_deposito_actual });
+        porDetalle.get(k).push({
+          id_serie: s.id_serie, numero_serie: s.numero_serie,
+          estado: s.estado, id_deposito_actual: s.id_deposito_actual,
+          // Escrita a mano y sin una compra detrás: son las únicas que
+          // quitarSerieDeDetalle borra de verdad (las demás sólo se
+          // desenganchan), así que la pantalla sólo ofrece quitar éstas.
+          escrita_a_mano: s.origen === 'MANUAL' && s.id_compra_detalle === null,
+        });
       }
       for (const d of detalle) d.series = porDetalle.get(String(d.id_detalle)) ?? [];
     }
