@@ -684,12 +684,17 @@ export default function VentaForm() {
             id_impuesto:   d.id_impuesto ? String(d.id_impuesto) : '',
             impuesto_porc: d.impuesto_porc ?? 0,
             numero_serie:  d.numero_serie ?? '',
-            // Serie del inventario ya ligada a esta fila (getVenta la devuelve):
-            // si quedara en [], cualquier guardado del borrador la liberaría
-            // en silencio mientras el texto seguiría impreso en la venta.
-            series:        d.id_serie
-              ? [{ id_serie: d.id_serie, numero_serie: d.serie_numero_inventario ?? d.numero_serie ?? '' }]
-              : [],
+            // Series del inventario ya ligadas a esta fila (getVenta devuelve
+            // el array completo): si quedaran en [], cualquier guardado del
+            // borrador las liberaría en silencio mientras el texto seguiría
+            // impreso en la venta. Se leen TODAS, no solo la primera: una
+            // línea de cantidad 2 puede tener sus dos unidades colgadas, y
+            // cargar una sola perdería la otra al guardar.
+            series:        Array.isArray(d.series) && d.series.length
+              ? d.series.map(s => ({ id_serie: s.id_serie, numero_serie: s.numero_serie }))
+              : d.id_serie
+                ? [{ id_serie: d.id_serie, numero_serie: d.serie_numero_inventario ?? d.numero_serie ?? '' }]
+                : [],
             fotoSerie:     null,
           })));
         })

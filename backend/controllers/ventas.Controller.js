@@ -519,19 +519,43 @@ const getVenta = async (req, res) => {
     const [detalle] = await db.promise().query(
       `SELECT vd.*, p.producto, p.codigo_interno, p.codigo_barras, p.imagen_url,
               p.modelo, p.color, p.detalle AS producto_detalle, p.capacidad, m.nombre AS marca,
-              um.nombre AS unidad_nombre,
-              cds.id_serie, cds.numero_serie AS serie_numero_inventario
+              um.nombre AS unidad_nombre
        FROM venta_detalle vd
        JOIN productos       p  ON p.id_producto = vd.id_producto
        JOIN marcas          m  ON m.id_marca    = p.id_marca
        JOIN unidades_medida um ON um.id_unidad  = p.id_unidad
-       -- Serie del inventario ligada a esta fila (a lo sumo una: cada fila con
-       -- serie es de cantidad 1). Sin esto, el modo edición del borrador no
-       -- sabe qué serie tenía cada fila y al guardar la libera en silencio.
-       LEFT JOIN compra_detalle_series cds ON cds.id_venta_detalle = vd.id_detalle
        WHERE vd.id_venta = ?
        ORDER BY vd.id_detalle`, [id]
     );
+
+    // Unidades del inventario ligadas a cada fila. Van en una consulta aparte
+    // y NO en un LEFT JOIN: una fila puede tener varias series colgadas (una
+    // línea de cantidad 2 con sus dos unidades), y el JOIN devolvía la línea
+    // una vez por serie, duplicando renglones en la pantalla y en la factura.
+    // `id_serie` y `serie_numero_inventario` se conservan apuntando a la
+    // primera, porque el modo edición del borrador los lee así: sin ellos no
+    // sabe qué serie tenía cada fila y al guardar la libera en silencio.
+    if (detalle.length) {
+      const [seriesRows] = await db.promise().query(
+        `SELECT id_venta_detalle, id_serie, numero_serie, imagen_url
+         FROM compra_detalle_series
+         WHERE id_venta_detalle IN (?)
+         ORDER BY id_serie`,
+        [detalle.map(d => d.id_detalle)]
+      );
+      const porDetalle = new Map();
+      for (const s of seriesRows) {
+        if (!porDetalle.has(s.id_venta_detalle)) porDetalle.set(s.id_venta_detalle, []);
+        porDetalle.get(s.id_venta_detalle).push({
+          id_serie: s.id_serie, numero_serie: s.numero_serie, imagen_url: s.imagen_url,
+        });
+      }
+      for (const d of detalle) {
+        d.series = porDetalle.get(d.id_detalle) ?? [];
+        d.id_serie = d.series[0]?.id_serie ?? null;
+        d.serie_numero_inventario = d.series[0]?.numero_serie ?? null;
+      }
+    }
 
     const [cuotas] = await db.promise().query(
       `SELECT * FROM venta_cuotas WHERE id_venta = ? ORDER BY numero_cuota`, [id]
