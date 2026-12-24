@@ -651,7 +651,7 @@ export default function VentaDetalle() {
                       ) : ventaCerrada ? null : (
                         <button
                           onClick={() => { setEditandoSerie(d.id_detalle); setSerieTexto(''); setSerieIdElegida(null); }}
-                          className="text-[10px] text-zinc-300 dark:text-zinc-600 hover:text-yellow-600 dark:hover:text-yellow-400 mt-0.5 italic underline">
+                          className="mt-1 inline-flex items-center gap-1 rounded border border-dashed border-yellow-500/60 px-2 py-0.5 text-[11px] font-medium text-yellow-700 dark:text-yellow-400 hover:bg-yellow-50 dark:hover:bg-yellow-400/10 hover:border-yellow-500">
                           + agregar serie
                         </button>
                       )}
@@ -836,7 +836,7 @@ export default function VentaDetalle() {
                 ) : !ventaCerrada && (
                   <button
                     onClick={() => { setEditandoSerie(d.id_detalle); setSerieTexto(''); setSerieIdElegida(null); }}
-                    className="mt-1.5 text-[10px] text-zinc-300 dark:text-zinc-600 hover:text-yellow-600 dark:hover:text-yellow-400 italic underline">
+                    className="mt-1.5 inline-flex items-center gap-1 rounded border border-dashed border-yellow-500/60 px-2 py-0.5 text-[11px] font-medium text-yellow-700 dark:text-yellow-400 hover:bg-yellow-50 dark:hover:bg-yellow-400/10 hover:border-yellow-500">
                     + agregar serie
                   </button>
                 )}
