@@ -2022,6 +2022,189 @@ const actualizarSerie = async (req, res) => {
   }
 };
 
+// ── Series de una línea de venta ya emitida ──────────────────────────────────
+//
+// A diferencia de actualizarSerie (que maneja UNA serie por línea y solo
+// acepta líneas de cantidad 1), estos dos endpoints permiten completar varias
+// series en una línea de cantidad > 1 sin partirla: cada unidad se engancha
+// como una fila de compra_detalle_series con id_venta_detalle, y
+// venta_detalle.numero_serie queda como el texto de todas, separado por comas
+// (para la factura y la impresión, que leen esa columna).
+
+// Lee las series enganchadas a una línea y reescribe el texto de
+// venta_detalle.numero_serie con todas ellas, en orden de id_serie.
+async function refrescarTextoDeSeries(conn, id_detalle) {
+  const [rows] = await conn.query(
+    `SELECT numero_serie FROM compra_detalle_series
+      WHERE id_venta_detalle = ? ORDER BY id_serie`,
+    [id_detalle]
+  );
+  const texto = textoDeSeries(rows.map(r => r.numero_serie));
+  await conn.query(`UPDATE venta_detalle SET numero_serie = ? WHERE id_detalle = ?`, [texto, id_detalle]);
+  return texto;
+}
+
+const agregarSerieAVentaDetalle = async (req, res) => {
+  try {
+    const { id_detalle } = req.params;
+    const { numero_serie, id_serie } = req.body ?? {};
+
+    let idSerieNum = null;
+    if (id_serie !== undefined && id_serie !== null && id_serie !== '') {
+      idSerieNum = Number(id_serie);
+      if (!Number.isInteger(idSerieNum) || idSerieNum <= 0) {
+        return res.status(400).json({ mensaje: 'La serie elegida no es válida' });
+      }
+    }
+    const numero = typeof numero_serie === 'string' ? numero_serie.trim() : '';
+    if (!idSerieNum && !numero) {
+      return res.status(400).json({ mensaje: 'Escribí un número de serie o elegí una unidad del inventario' });
+    }
+    if (!idSerieNum && numero.length > 100) {
+      return res.status(400).json({ mensaje: 'El número de serie no puede tener más de 100 caracteres' });
+    }
+
+    const conn = await db.promise().getConnection();
+    try {
+      await conn.beginTransaction();
+
+      const [[det]] = await conn.query(
+        `SELECT vd.id_detalle, vd.id_producto, vd.cantidad, v.id_deposito, v.estado AS venta_estado
+         FROM venta_detalle vd JOIN ventas v ON v.id_venta = vd.id_venta
+         WHERE vd.id_detalle = ? FOR UPDATE`, [id_detalle]
+      );
+      if (!det) {
+        await conn.rollback().catch(() => {});
+        return res.status(404).json({ mensaje: 'Detalle no encontrado' });
+      }
+      // En una venta ANULADA/DEVUELTA la unidad quedaría VENDIDA ligada a una
+      // venta muerta (anularVenta ya corrió y no vuelve a correr), perdiéndose
+      // del inventario para siempre.
+      if (['ANULADA', 'DEVUELTA'].includes(det.venta_estado)) {
+        await conn.rollback().catch(() => {});
+        return res.status(400).json({ mensaje: `No se puede asignar una serie a una venta ${det.venta_estado.toLowerCase()}` });
+      }
+
+      const [yaRows] = await conn.query(
+        `SELECT id_serie FROM compra_detalle_series WHERE id_venta_detalle = ?`, [id_detalle]
+      );
+      if (cupoDeLinea(det.cantidad, yaRows.length) <= 0) {
+        await conn.rollback().catch(() => {});
+        return res.status(400).json({ mensaje: 'Ya hay una serie por cada unidad de esta línea' });
+      }
+
+      let idSerieFinal = idSerieNum;
+      if (!idSerieFinal) {
+        try {
+          ({ id_serie: idSerieFinal } = await productoSeries.resolverSerieEscrita(conn, {
+            id_producto: det.id_producto, id_deposito: det.id_deposito,
+            numero_serie: numero, id_usuario: req.user.id_usuario,
+          }));
+        } catch (err) {
+          err.numero = numero;
+          const mensaje = mensajeDeSerieEscrita(err);
+          if (mensaje) {
+            await conn.rollback().catch(() => {});
+            return res.status(400).json({ mensaje });
+          }
+          throw err;
+        }
+      }
+      if (yaRows.some(r => r.id_serie === idSerieFinal)) {
+        await conn.rollback().catch(() => {});
+        return res.status(400).json({ mensaje: 'Esa serie ya está en esta línea' });
+      }
+
+      await marcarVendidaValidada(conn, {
+        idSerie: idSerieFinal, idProducto: det.id_producto,
+        idDeposito: det.id_deposito, idVentaDetalle: id_detalle,
+      });
+      const numeroSerie = await refrescarTextoDeSeries(conn, id_detalle);
+
+      await conn.commit();
+      await auditLog(req.user.id_usuario, 'venta_detalle', id_detalle, 'UPDATE', getIp(req));
+      return res.status(201).json({
+        id_serie: idSerieFinal, numero_serie: numeroSerie,
+        mensaje: 'Número de serie agregado correctamente',
+      });
+    } catch (err) {
+      await conn.rollback().catch(() => {});
+      if (err.message === 'SERIE_NO_DISPONIBLE') {
+        return res.status(409).json({ mensaje: 'Esa serie ya no está disponible, volvé a elegir' });
+      }
+      if (err instanceof ApiError) return res.status(err.status).json({ mensaje: err.mensaje });
+      throw err;
+    } finally {
+      conn.release();
+    }
+  } catch (err) {
+    console.error('[agregarSerieAVentaDetalle]', err);
+    res.status(500).json({ error: 'Error al agregar el número de serie' });
+  }
+};
+
+const quitarSerieDeVentaDetalle = async (req, res) => {
+  try {
+    const { id_detalle, idSerie } = req.params;
+    const idSerieNum = Number(idSerie);
+    if (!Number.isInteger(idSerieNum) || idSerieNum <= 0) {
+      return res.status(400).json({ mensaje: 'La serie elegida no es válida' });
+    }
+
+    const conn = await db.promise().getConnection();
+    try {
+      await conn.beginTransaction();
+
+      const [[det]] = await conn.query(
+        `SELECT vd.id_detalle, v.id_deposito, v.estado AS venta_estado
+         FROM venta_detalle vd JOIN ventas v ON v.id_venta = vd.id_venta
+         WHERE vd.id_detalle = ? FOR UPDATE`, [id_detalle]
+      );
+      if (!det) {
+        await conn.rollback().catch(() => {});
+        return res.status(404).json({ mensaje: 'Detalle no encontrado' });
+      }
+      if (['ANULADA', 'DEVUELTA'].includes(det.venta_estado)) {
+        await conn.rollback().catch(() => {});
+        return res.status(400).json({ mensaje: `No se puede sacar una serie de una venta ${det.venta_estado.toLowerCase()}` });
+      }
+
+      const [[serie]] = await conn.query(
+        `SELECT id_serie FROM compra_detalle_series
+         WHERE id_serie = ? AND id_venta_detalle = ?`,
+        [idSerieNum, id_detalle]
+      );
+      if (!serie) {
+        await conn.rollback().catch(() => {});
+        return res.status(404).json({ mensaje: 'Esa serie no está en esta línea' });
+      }
+
+      // La unidad se desengancha y vuelve al stock del depósito de la venta;
+      // nunca se borra. No hay forma de distinguir una unidad nacida al
+      // escribir el número acá de una que el usuario cargó a mano en el
+      // inventario (las dos quedan origen=MANUAL sin id_detalle de compra), y
+      // borrar la segunda sería perder una unidad real sin aviso ni vuelta
+      // atrás. Un número tipeado mal queda como una unidad EN_STOCK visible en
+      // el inventario, que se puede corregir desde ahí.
+      await productoSeries.revertirVenta(dbTx(conn), [idSerieNum], { id_deposito_destino: det.id_deposito });
+      const numeroSerie = await refrescarTextoDeSeries(conn, id_detalle);
+
+      await conn.commit();
+      await auditLog(req.user.id_usuario, 'venta_detalle', id_detalle, 'UPDATE', getIp(req));
+      return res.json({ numero_serie: numeroSerie, mensaje: 'Número de serie quitado correctamente' });
+    } catch (err) {
+      await conn.rollback().catch(() => {});
+      if (err instanceof ApiError) return res.status(err.status).json({ mensaje: err.mensaje });
+      throw err;
+    } finally {
+      conn.release();
+    }
+  } catch (err) {
+    console.error('[quitarSerieDeVentaDetalle]', err);
+    res.status(500).json({ error: 'Error al quitar el número de serie' });
+  }
+};
+
 // ── Subir imagen de número de serie ──────────────────────────────────────────
 
 const subirImagenSerie = async (req, res) => {
@@ -2059,6 +2242,8 @@ module.exports = {
   agregarProductoRapido,
   getTicket,
   actualizarSerie,
+  agregarSerieAVentaDetalle,
+  quitarSerieDeVentaDetalle,
   subirImagenSerie,
   generarCuotasVenta,
 };

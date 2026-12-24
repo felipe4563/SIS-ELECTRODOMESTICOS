@@ -62,7 +62,16 @@ router.post('/devoluciones/:id_devolucion/rechazar', authMiddleware, checkPermis
 
 router.delete('/cobros/:id_pago', authMiddleware, checkPermission('anular_cobro', 'ventas'), ctrl.anularCobro);
 
-router.put('/detalle/:id_detalle/serie', authMiddleware, checkAnyPermission([['crear','ventas'],['editar_borrador','ventas']]), ctrl.actualizarSerie);
-router.post('/detalle/:id_detalle/imagen-serie', authMiddleware, checkAnyPermission([['crear','ventas'],['editar_borrador','ventas']]), uploadSerie.single('imagen_serie'), ctrl.subirImagenSerie);
+// No existe el permiso ventas.crear (la tabla permisos tiene crear_menor y
+// crear_mayor): el par ['crear','ventas'] nunca matcheaba y dejaba fuera a
+// quien puede crear ventas pero no editar borradores.
+const permisosSerieVenta = checkAnyPermission([
+  ['crear_menor', 'ventas'], ['crear_mayor', 'ventas'], ['editar_borrador', 'ventas'],
+]);
+
+router.put('/detalle/:id_detalle/serie', authMiddleware, permisosSerieVenta, ctrl.actualizarSerie);
+router.post('/detalle/:id_detalle/series', authMiddleware, permisosSerieVenta, ctrl.agregarSerieAVentaDetalle);
+router.delete('/detalle/:id_detalle/series/:idSerie', authMiddleware, permisosSerieVenta, ctrl.quitarSerieDeVentaDetalle);
+router.post('/detalle/:id_detalle/imagen-serie', authMiddleware, permisosSerieVenta, uploadSerie.single('imagen_serie'), ctrl.subirImagenSerie);
 
 module.exports = router;

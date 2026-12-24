@@ -115,7 +115,7 @@ function comprobar(nombre, esperado, obtenido, detalle) {
 async function estadoDeSeries(numeros) {
   if (!numeros.length) return {};
   const [filas] = await db.promise().query(
-    `SELECT numero_serie, estado, id_deposito_actual, id_venta_detalle
+    `SELECT id_serie, numero_serie, estado, id_deposito_actual, id_venta_detalle
      FROM compra_detalle_series WHERE numero_serie IN (?) AND id_producto = ?`,
     [numeros, PRODUCTO]
   );
@@ -256,6 +256,89 @@ async function main() {
     [disputada.numero_serie, PRODUCTO]
   );
   comprobar('la unidad disputada quedo vendida una sola vez', 1, Number(cnt.n));
+
+  console.log('\n── Varias series en una venta ya emitida ──');
+
+  const vEmit = await crearVenta([item(2)]);
+  if (vEmit.status !== 201) abortar(`no se pudo crear la venta para el caso de emitida (HTTP ${vEmit.status})`);
+  const idEmit = vEmit.json.id_venta ?? vEmit.json.id;
+  const emitir = await api('POST', `/api/ventas/${idEmit}/emitir`, {});
+  comprobar('la venta se emite', 200, emitir.status, emitir.json);
+
+  const detEmit = await detalleDe(idEmit);
+  const linea = detEmit.detalle[0];
+  const totalAntes = Number(detEmit.total);
+
+  const e1 = nuevoNumero(), e2 = nuevoNumero(), e3 = nuevoNumero();
+  const p1 = await api('POST', `/api/ventas/detalle/${linea.id_detalle}/series`, { numero_serie: e1 });
+  comprobar('agregar la primera serie a la linea de 2', 201, p1.status, p1.json);
+
+  const p2 = await api('POST', `/api/ventas/detalle/${linea.id_detalle}/series`, { numero_serie: e2 });
+  comprobar('agregar la segunda', 201, p2.status, p2.json);
+
+  const tras2 = await detalleDe(idEmit);
+  comprobar('la linea NO se partio', 1, tras2.detalle.length);
+  comprobar('la linea sigue siendo de 2 unidades', 2, Number(tras2.detalle[0].cantidad));
+  comprobar('el texto quedo con las dos', `${e1}, ${e2}`, tras2.detalle[0].numero_serie);
+  comprobar('la linea devuelve 2 series', 2, (tras2.detalle[0].series ?? []).length);
+  comprobar('el total de la venta no cambio', totalAntes, Number(tras2.total));
+
+  const p3 = await api('POST', `/api/ventas/detalle/${linea.id_detalle}/series`, { numero_serie: e3 });
+  comprobar('la tercera no entra en una linea de 2', 400, p3.status, p3.json);
+
+  const idSerie1 = p1.json?.id_serie;
+  const d1 = await api('DELETE', `/api/ventas/detalle/${linea.id_detalle}/series/${idSerie1}`);
+  comprobar('quitar la escrita a mano', 200, d1.status, d1.json);
+  const estQuitada = await estadoDeSeries([e1]);
+  comprobar('la escrita a mano vuelve al stock, no se borra', `EN_STOCK@${DEPOSITO}`,
+    `${estQuitada[e1]?.estado}@${estQuitada[e1]?.id_deposito_actual}`, estQuitada[e1]);
+
+  const tras3 = await detalleDe(idEmit);
+  comprobar('el texto quedo solo con la que queda', e2, tras3.detalle[0].numero_serie);
+
+  const d2 = await api('DELETE', `/api/ventas/detalle/${linea.id_detalle}/series/${idSerie1}`);
+  comprobar('quitar una serie que ya no cuelga de la linea', 404, d2.status, d2.json);
+
+  // Una unidad que ya estaba en el inventario antes: se engancha por id_serie
+  // y al quitarla vuelve al stock del depósito de la venta, sin borrarse. Se
+  // usa una creada por este mismo script (vendida y liberada al anular) para
+  // no tocar nunca una unidad real del inventario del usuario.
+  const propia = nuevoNumero();
+  const vPropia = await crearVenta([item(1, { series_nuevas: [propia] })]);
+  if (vPropia.status === 201) {
+    await api('POST', `/api/ventas/${vPropia.json.id_venta ?? vPropia.json.id}/anular`, { motivo: 'verificación automática' });
+    const idPropia = (await estadoDeSeries([propia]))[propia]?.id_serie;
+    const pc = await api('POST', `/api/ventas/detalle/${linea.id_detalle}/series`, { id_serie: idPropia });
+    comprobar('enganchar una unidad que ya estaba en el inventario', 201, pc.status, pc.json);
+    const dc = await api('DELETE', `/api/ventas/detalle/${linea.id_detalle}/series/${idPropia}`);
+    comprobar('quitarla responde 200', 200, dc.status, dc.json);
+    const [[q]] = await db.promise().query(
+      `SELECT estado, id_deposito_actual FROM compra_detalle_series WHERE id_serie = ?`, [idPropia]
+    );
+    comprobar('volvio EN_STOCK al deposito, sin borrarse', `EN_STOCK@${DEPOSITO}`, `${q?.estado}@${q?.id_deposito_actual}`);
+  }
+
+  await api('POST', `/api/ventas/${idEmit}/anular`, { motivo: 'verificación automática' });
+  const pAnulada = await api('POST', `/api/ventas/detalle/${linea.id_detalle}/series`, { numero_serie: nuevoNumero() });
+  comprobar('no se puede agregar en una venta anulada', 400, pAnulada.status, pAnulada.json);
+
+  console.log('\n── Bajar la cantidad de un borrador con series ──');
+
+  const vBaja = await crearVenta([item(2, { series_nuevas: [nuevoNumero(), nuevoNumero()] })]);
+  if (vBaja.status === 201) {
+    const idBaja = vBaja.json.id_venta ?? vBaja.json.id;
+    const put = await api('PUT', `/api/ventas/${idBaja}`, {
+      tipo_venta: 'MENOR', id_sucursal: SUCURSAL, id_deposito: DEPOSITO, id_cliente: CLIENTE,
+      condicion_pago: 'CONTADO', id_moneda: 1, tipo_cambio: 1, items: [item(1)],
+    });
+    comprobar('bajar la cantidad a 1 sin series', 200, put.status, put.json);
+    const [[huerfanas]] = await db.promise().query(
+      `SELECT COUNT(*) AS n FROM compra_detalle_series cds
+        LEFT JOIN venta_detalle vd ON vd.id_detalle = cds.id_venta_detalle
+        WHERE cds.estado = 'VENDIDA' AND cds.id_venta_detalle IS NOT NULL AND vd.id_detalle IS NULL`
+    );
+    comprobar('no quedaron unidades VENDIDA huerfanas', 0, Number(huerfanas.n));
+  }
 
   console.log('\n── Anular devuelve las unidades ──');
 
