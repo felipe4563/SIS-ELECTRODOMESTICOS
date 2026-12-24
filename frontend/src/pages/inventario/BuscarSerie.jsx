@@ -54,7 +54,7 @@ function Resultado({ r }) {
         <span className={`shrink-0 text-[11px] font-medium px-2 py-1 rounded-full ${badge.cls}`}>{badge.label}</span>
       </div>
 
-      <div className="px-5 py-4 grid gap-3 sm:grid-cols-2">
+      <div className="px-5 py-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
         {r.estado === 'EN_STOCK' && (
           <Dato etiqueta="Está en">{r.deposito?.nombre ?? 'Depósito desconocido'}</Dato>
         )}
@@ -142,7 +142,7 @@ export default function BuscarSerie() {
   };
 
   return (
-    <div className="max-w-3xl mx-auto space-y-5">
+    <div className="space-y-5">
       <div>
         <h1 className="text-2xl font-bold text-zinc-900 dark:text-white">Buscar número de serie</h1>
         <p className="text-sm text-zinc-500 dark:text-zinc-400 mt-1">
@@ -151,7 +151,7 @@ export default function BuscarSerie() {
       </div>
 
       <div className="bg-white dark:bg-zinc-900 rounded-2xl border border-zinc-200 dark:border-zinc-800 p-4">
-        <div className="flex flex-col sm:flex-row gap-2">
+        <div className="flex flex-col sm:flex-row gap-2 sm:max-w-xl">
           <input
             ref={inputRef}
             type="text"
