@@ -143,6 +143,190 @@ function ObservacionesCard({ id, valor, onGuardado }) {
   );
 }
 
+// Las series de UNA línea de la venta: un chip por unidad enganchada, el
+// texto viejo cuando la línea sólo tiene el varchar (ventas anteriores a que
+// cada serie fuera una unidad del inventario), la foto de la línea y el
+// formulario para agregar mientras queden unidades sin serie.
+function SeriesDeLinea({
+  d, ventaCerrada, idDeposito, onCambio, onError,
+  uploadingSerie, onPedirFoto, onVerFoto,
+}) {
+  const [abierto, setAbierto]       = useState(false);
+  const [texto, setTexto]           = useState('');
+  const [idElegida, setIdElegida]   = useState(null);
+  const [guardando, setGuardando]   = useState(false);
+  const [editando, setEditando]     = useState(false); // sólo para el texto viejo
+  const [disponibles, setDisponibles] = useState([]);
+  const [cargandoDisp, setCargandoDisp] = useState(false);
+  const [quitando, setQuitando]     = useState(null); // id_serie
+
+  const series = d.series ?? [];
+  const cupo = Math.max(0, Math.floor(Number(d.cantidad ?? 0)) - series.length);
+  // Texto suelto sin ninguna unidad detrás: no hay nada que quitar.
+  const textoSuelto = series.length === 0 && d.numero_serie ? d.numero_serie : null;
+
+  // Al abrir el formulario, traer las unidades EN_STOCK de este producto en el
+  // depósito de la venta, para poder elegir de una lista además de tipear.
+  useEffect(() => {
+    if (!abierto || !idDeposito) return;
+    (async () => {
+      setCargandoDisp(true);
+      try {
+        const r = await productosService.getSeriesProducto(d.id_producto, idDeposito);
+        setDisponibles(r.data.series ?? []);
+      } catch {
+        setDisponibles([]);
+      } finally {
+        setCargandoDisp(false);
+      }
+    })();
+  }, [abierto, idDeposito, d.id_producto]);
+
+  const cerrar = () => { setAbierto(false); setEditando(false); setTexto(''); setIdElegida(null); };
+
+  const agregar = async () => {
+    if (!idElegida && !texto.trim()) return;
+    setGuardando(true);
+    try {
+      if (editando) {
+        await ventasService.actualizarSerie(d.id_detalle, texto.trim(), idElegida ?? undefined);
+      } else {
+        await ventasService.agregarSerieVenta(d.id_detalle,
+          idElegida ? { id_serie: idElegida } : { numero_serie: texto.trim() });
+      }
+      cerrar();
+      await onCambio();
+    } catch (err) {
+      onError(err.response?.data?.mensaje ?? 'Error al guardar el número de serie');
+    } finally { setGuardando(false); }
+  };
+
+  const quitar = async (idSerie) => {
+    setQuitando(idSerie);
+    try {
+      await ventasService.quitarSerieVenta(d.id_detalle, idSerie);
+      await onCambio();
+    } catch (err) {
+      onError(err.response?.data?.mensaje ?? 'Error al quitar el número de serie');
+    } finally { setQuitando(null); }
+  };
+
+  const idsYa = new Set(series.map(s => s.id_serie));
+  const opciones = disponibles.filter(s => !idsYa.has(s.id_serie));
+
+  return (
+    <div className="mt-1 flex flex-col gap-1">
+      {(series.length > 0 || textoSuelto) && (
+        <div className="flex items-center gap-1.5 flex-wrap">
+          {series.map(s => (
+            <span key={s.id_serie}
+              className="inline-flex items-center gap-1 text-[10px] font-mono bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-300 px-1.5 py-0.5 rounded">
+              {s.numero_serie}
+              {!ventaCerrada && (
+                <button
+                  onClick={() => quitar(s.id_serie)}
+                  disabled={quitando === s.id_serie}
+                  title="Quitar esta serie de la línea"
+                  className="text-zinc-400 hover:text-red-500 disabled:opacity-50">
+                  {quitando === s.id_serie ? '…' : '×'}
+                </button>
+              )}
+            </span>
+          ))}
+          {textoSuelto && (
+            <span className="text-[10px] font-mono bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-300 px-1.5 py-0.5 rounded">
+              Serie: {textoSuelto}
+            </span>
+          )}
+          {d.imagen_serie_url ? (
+            <>
+              <button
+                onClick={() => onVerFoto({ url: d.imagen_serie_url, id_detalle: d.id_detalle })}
+                className="text-[10px] text-yellow-600 hover:text-yellow-700 dark:text-yellow-400 underline">
+                ver foto
+              </button>
+              <span className="text-[10px] text-zinc-300 dark:text-zinc-600">·</span>
+              <button
+                onClick={() => onPedirFoto(d.id_detalle)}
+                disabled={uploadingSerie === d.id_detalle}
+                className="text-[10px] text-zinc-400 hover:text-zinc-600 dark:hover:text-zinc-300 underline">
+                {uploadingSerie === d.id_detalle ? 'subiendo…' : 'cambiar foto'}
+              </button>
+            </>
+          ) : (
+            <button
+              onClick={() => onPedirFoto(d.id_detalle)}
+              disabled={uploadingSerie === d.id_detalle}
+              className="text-[10px] text-zinc-400 hover:text-yellow-600 dark:hover:text-yellow-400 underline">
+              {uploadingSerie === d.id_detalle ? 'subiendo…' : '+ foto serie'}
+            </button>
+          )}
+          {textoSuelto && !ventaCerrada && (
+            <>
+              <span className="text-[10px] text-zinc-300 dark:text-zinc-600">·</span>
+              <button
+                onClick={() => { setEditando(true); setAbierto(true); setTexto(textoSuelto); setIdElegida(null); }}
+                className="text-[10px] text-zinc-400 hover:text-yellow-600 dark:hover:text-yellow-400 underline">
+                editar
+              </button>
+            </>
+          )}
+        </div>
+      )}
+
+      {abierto ? (
+        <div className="flex flex-col gap-1">
+          <div className="flex items-center gap-1.5">
+            <input
+              type="text" autoFocus value={texto}
+              onChange={e => { setTexto(e.target.value); setIdElegida(null); }}
+              onKeyDown={e => e.key === 'Enter' && agregar()}
+              placeholder="N° de serie"
+              className="text-[10px] px-1.5 py-0.5 rounded border border-zinc-300 dark:border-zinc-600 bg-white dark:bg-zinc-800 w-28"
+            />
+            <button
+              onClick={agregar} disabled={guardando}
+              className="text-[10px] text-yellow-600 hover:text-yellow-700 dark:text-yellow-400 underline">
+              {guardando ? 'guardando…' : 'guardar'}
+            </button>
+            <button
+              onClick={cerrar}
+              className="text-[10px] text-zinc-400 hover:text-zinc-600 dark:hover:text-zinc-300 underline">
+              cancelar
+            </button>
+          </div>
+          {cargandoDisp ? (
+            <p className="text-[10px] text-zinc-400">Cargando series…</p>
+          ) : opciones.length > 0 && (
+            <select
+              value={idElegida ?? ''}
+              onChange={e => {
+                const v = e.target.value;
+                const s = opciones.find(x => String(x.id_serie) === v);
+                setIdElegida(v ? Number(v) : null);
+                setTexto(s ? s.numero_serie : '');
+              }}
+              className="text-[10px] px-1.5 py-0.5 rounded border border-zinc-300 dark:border-zinc-600 bg-white dark:bg-zinc-800 w-40"
+            >
+              <option value="">— o elegir de la lista —</option>
+              {opciones.map(s => (
+                <option key={s.id_serie} value={s.id_serie}>{s.numero_serie}</option>
+              ))}
+            </select>
+          )}
+        </div>
+      ) : !ventaCerrada && cupo > 0 && (
+        <button
+          onClick={() => { setEditando(false); setAbierto(true); setTexto(''); setIdElegida(null); }}
+          className="inline-flex self-start items-center gap-1 rounded border border-dashed border-yellow-500/60 px-2 py-0.5 text-[11px] font-medium text-yellow-700 dark:text-yellow-400 hover:bg-yellow-50 dark:hover:bg-yellow-400/10 hover:border-yellow-500">
+          + agregar serie{Number(d.cantidad) > 1 ? ` (${series.length}/${Math.floor(Number(d.cantidad))})` : ''}
+        </button>
+      )}
+    </div>
+  );
+}
+
+
 export default function VentaDetalle() {
   const { id }    = useParams();
   const navigate  = useNavigate();
@@ -169,56 +353,9 @@ export default function VentaDetalle() {
   const [seriesUploading,  setSeriesUploading]  = useState({}); // {[id_detalle]: bool}
   const [seriesDone,       setSeriesDone]       = useState({}); // {[id_detalle]: bool}
   const [previewSerie,     setPreviewSerie]     = useState(null); // { url, id_detalle }
-  const [editandoSerie,    setEditandoSerie]    = useState(null); // id_detalle con el input abierto
-  const [serieTexto,       setSerieTexto]       = useState('');
-  const [serieIdElegida,   setSerieIdElegida]   = useState(null); // id_serie elegido del selector (opcional)
-  const [guardandoSerie,   setGuardandoSerie]   = useState(null); // id_detalle guardando
-  const [seriesDisponiblesEdit, setSeriesDisponiblesEdit] = useState([]);
-  const [cargandoSeriesEdit,    setCargandoSeriesEdit]    = useState(false);
   const serieInputRef = useRef(null);
   const serieDetalleRef = useRef(null);
   const backendBase = import.meta.env.VITE_API_URL?.replace('/api', '') || 'http://localhost:3000';
-
-  // Al abrir el editor de serie de una línea, cargar las series EN_STOCK de
-  // ese producto en el depósito de esta venta — para ofrecer elegir de una
-  // lista además de tipear a mano (comportamiento manual sin cambios).
-  useEffect(() => {
-    if (!editandoSerie || !venta) return;
-    const detalle = (venta.detalle ?? []).find(d => d.id_detalle === editandoSerie);
-    if (!detalle) return;
-    (async () => {
-      setCargandoSeriesEdit(true);
-      try {
-        const r = await productosService.getSeriesProducto(detalle.id_producto, venta.id_deposito);
-        setSeriesDisponiblesEdit(r.data.series ?? []);
-      } catch {
-        setSeriesDisponiblesEdit([]);
-      } finally {
-        setCargandoSeriesEdit(false);
-      }
-    })();
-  }, [editandoSerie]); // eslint-disable-line
-
-  const cancelarEdicionSerie = () => {
-    setEditandoSerie(null);
-    setSerieTexto('');
-    setSerieIdElegida(null);
-  };
-
-  const handleGuardarSerie = async (id_detalle) => {
-    if (!serieTexto.trim()) return;
-    setGuardandoSerie(id_detalle);
-    try {
-      await ventasService.actualizarSerie(id_detalle, serieTexto.trim(), serieIdElegida ?? undefined);
-      setEditandoSerie(null);
-      setSerieTexto('');
-      setSerieIdElegida(null);
-      await cargar();
-    } catch (err) {
-      setPageError(err.response?.data?.mensaje ?? 'Error al guardar el número de serie');
-    }
-    finally { setGuardandoSerie(null); }
-  };
 
   const handleSubirSerie = async (file) => {
     const id_detalle = serieDetalleRef.current;
@@ -565,96 +702,13 @@ export default function VentaDetalle() {
                           {[d.marca, d.modelo, d.color, d.capacidad].filter(Boolean).join(' · ')}
                         </p>
                       )}
-                      {/* N° de serie */}
-                      {editandoSerie === d.id_detalle ? (
-                        <div className="mt-1 flex flex-col gap-1">
-                          <div className="flex items-center gap-1.5">
-                            <input
-                              type="text" autoFocus value={serieTexto}
-                              onChange={e => { setSerieTexto(e.target.value); setSerieIdElegida(null); }}
-                              onKeyDown={e => e.key === 'Enter' && handleGuardarSerie(d.id_detalle)}
-                              placeholder="N° de serie"
-                              className="text-[10px] px-1.5 py-0.5 rounded border border-zinc-300 dark:border-zinc-600 bg-white dark:bg-zinc-800 w-28"
-                            />
-                            <button
-                              onClick={() => handleGuardarSerie(d.id_detalle)}
-                              disabled={guardandoSerie === d.id_detalle}
-                              className="text-[10px] text-yellow-600 hover:text-yellow-700 dark:text-yellow-400 underline">
-                              {guardandoSerie === d.id_detalle ? 'guardando…' : 'guardar'}
-                            </button>
-                            <button
-                              onClick={cancelarEdicionSerie}
-                              className="text-[10px] text-zinc-400 hover:text-zinc-600 dark:hover:text-zinc-300 underline">
-                              cancelar
-                            </button>
-                          </div>
-                          {cargandoSeriesEdit ? (
-                            <p className="text-[10px] text-zinc-400">Cargando series…</p>
-                          ) : seriesDisponiblesEdit.length > 0 && Number(d.cantidad) === 1 && (
-                            <select
-                              value={serieIdElegida ?? ''}
-                              onChange={e => {
-                                const idSerie = e.target.value;
-                                const s = seriesDisponiblesEdit.find(x => String(x.id_serie) === idSerie);
-                                setSerieIdElegida(idSerie ? Number(idSerie) : null);
-                                setSerieTexto(s ? s.numero_serie : '');
-                              }}
-                              className="text-[10px] px-1.5 py-0.5 rounded border border-zinc-300 dark:border-zinc-600 bg-white dark:bg-zinc-800 w-40"
-                            >
-                              <option value="">— o elegir de la lista —</option>
-                              {seriesDisponiblesEdit.map(s => (
-                                <option key={s.id_serie} value={s.id_serie}>{s.numero_serie}</option>
-                              ))}
-                            </select>
-                          )}
-                        </div>
-                      ) : d.numero_serie ? (
-                        <div className="mt-1 flex items-center gap-1.5 flex-wrap">
-                          <span className="text-[10px] font-mono bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-300 px-1.5 py-0.5 rounded">
-                            Serie: {d.numero_serie}
-                          </span>
-                          {d.imagen_serie_url ? (
-                            <>
-                              <button
-                                onClick={() => setPreviewSerie({ url: d.imagen_serie_url, id_detalle: d.id_detalle })}
-                                className="text-[10px] text-yellow-600 hover:text-yellow-700 dark:text-yellow-400 underline">
-                                ver foto
-                              </button>
-                              <span className="text-[10px] text-zinc-300 dark:text-zinc-600">·</span>
-                              <button
-                                onClick={() => { serieDetalleRef.current = d.id_detalle; serieInputRef.current?.click(); }}
-                                disabled={uploadingSerie === d.id_detalle}
-                                className="text-[10px] text-zinc-400 hover:text-zinc-600 dark:hover:text-zinc-300 underline">
-                                {uploadingSerie === d.id_detalle ? 'subiendo…' : 'cambiar foto'}
-                              </button>
-                            </>
-                          ) : (
-                            <button
-                              onClick={() => { serieDetalleRef.current = d.id_detalle; serieInputRef.current?.click(); }}
-                              disabled={uploadingSerie === d.id_detalle}
-                              className="text-[10px] text-zinc-400 hover:text-yellow-600 dark:hover:text-yellow-400 underline"
-                            >
-                              {uploadingSerie === d.id_detalle ? 'subiendo…' : '+ foto serie'}
-                            </button>
-                          )}
-                          {!ventaCerrada && (
-                            <>
-                              <span className="text-[10px] text-zinc-300 dark:text-zinc-600">·</span>
-                              <button
-                                onClick={() => { setEditandoSerie(d.id_detalle); setSerieTexto(d.numero_serie); setSerieIdElegida(null); }}
-                                className="text-[10px] text-zinc-400 hover:text-yellow-600 dark:hover:text-yellow-400 underline">
-                                editar
-                              </button>
-                            </>
-                          )}
-                        </div>
-                      ) : ventaCerrada ? null : (
-                        <button
-                          onClick={() => { setEditandoSerie(d.id_detalle); setSerieTexto(''); setSerieIdElegida(null); }}
-                          className="mt-1 inline-flex items-center gap-1 rounded border border-dashed border-yellow-500/60 px-2 py-0.5 text-[11px] font-medium text-yellow-700 dark:text-yellow-400 hover:bg-yellow-50 dark:hover:bg-yellow-400/10 hover:border-yellow-500">
-                          + agregar serie
-                        </button>
-                      )}
+                      <SeriesDeLinea
+                        d={d} ventaCerrada={ventaCerrada} idDeposito={venta.id_deposito}
+                        onCambio={cargar} onError={setPageError}
+                        uploadingSerie={uploadingSerie}
+                        onPedirFoto={idDet => { serieDetalleRef.current = idDet; serieInputRef.current?.click(); }}
+                        onVerFoto={setPreviewSerie}
+                      />
                     </td>
                     <td className="px-4 py-3 font-mono text-zinc-600 dark:text-zinc-400">{fmtMonto(d.cantidad)}</td>
                     <td className="px-4 py-3 font-mono text-zinc-600 dark:text-zinc-400">Bs {fmtMonto(d.precio_unitario)}</td>
@@ -750,96 +804,13 @@ export default function VentaDetalle() {
                     </span>
                   )}
                 </div>
-                {/* Serie en mobile */}
-                {editandoSerie === d.id_detalle ? (
-                  <div className="mt-1.5 flex flex-col gap-1">
-                    <div className="flex items-center gap-1.5">
-                      <input
-                        type="text" autoFocus value={serieTexto}
-                        onChange={e => { setSerieTexto(e.target.value); setSerieIdElegida(null); }}
-                        onKeyDown={e => e.key === 'Enter' && handleGuardarSerie(d.id_detalle)}
-                        placeholder="N° de serie"
-                        className="text-[10px] px-1.5 py-0.5 rounded border border-zinc-300 dark:border-zinc-600 bg-white dark:bg-zinc-800 w-28"
-                      />
-                      <button
-                        onClick={() => handleGuardarSerie(d.id_detalle)}
-                        disabled={guardandoSerie === d.id_detalle}
-                        className="text-[10px] text-yellow-600 hover:text-yellow-700 dark:text-yellow-400 underline">
-                        {guardandoSerie === d.id_detalle ? 'guardando…' : 'guardar'}
-                      </button>
-                      <button
-                        onClick={cancelarEdicionSerie}
-                        className="text-[10px] text-zinc-400 hover:text-zinc-600 dark:hover:text-zinc-300 underline">
-                        cancelar
-                      </button>
-                    </div>
-                    {cargandoSeriesEdit ? (
-                      <p className="text-[10px] text-zinc-400">Cargando series…</p>
-                    ) : seriesDisponiblesEdit.length > 0 && Number(d.cantidad) === 1 && (
-                      <select
-                        value={serieIdElegida ?? ''}
-                        onChange={e => {
-                          const idSerie = e.target.value;
-                          const s = seriesDisponiblesEdit.find(x => String(x.id_serie) === idSerie);
-                          setSerieIdElegida(idSerie ? Number(idSerie) : null);
-                          setSerieTexto(s ? s.numero_serie : '');
-                        }}
-                        className="text-[10px] px-1.5 py-0.5 rounded border border-zinc-300 dark:border-zinc-600 bg-white dark:bg-zinc-800 w-40"
-                      >
-                        <option value="">— o elegir de la lista —</option>
-                        {seriesDisponiblesEdit.map(s => (
-                          <option key={s.id_serie} value={s.id_serie}>{s.numero_serie}</option>
-                        ))}
-                      </select>
-                    )}
-                  </div>
-                ) : d.numero_serie ? (
-                  <div className="mt-1.5 flex items-center gap-2 flex-wrap">
-                    <span className="text-[10px] font-mono bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-300 px-1.5 py-0.5 rounded">
-                      Serie: {d.numero_serie}
-                    </span>
-                    {d.imagen_serie_url ? (
-                      <>
-                        <button
-                          onClick={() => setPreviewSerie({ url: d.imagen_serie_url, id_detalle: d.id_detalle })}
-                          className="text-[10px] text-yellow-600 hover:text-yellow-700 dark:text-yellow-400 underline">
-                          ver foto
-                        </button>
-                        <span className="text-[10px] text-zinc-300 dark:text-zinc-600">·</span>
-                        <button
-                          onClick={() => { serieDetalleRef.current = d.id_detalle; serieInputRef.current?.click(); }}
-                          disabled={uploadingSerie === d.id_detalle}
-                          className="text-[10px] text-zinc-400 hover:text-zinc-600 dark:hover:text-zinc-300 underline">
-                          {uploadingSerie === d.id_detalle ? 'subiendo…' : 'cambiar foto'}
-                        </button>
-                      </>
-                    ) : (
-                      <button
-                        onClick={() => { serieDetalleRef.current = d.id_detalle; serieInputRef.current?.click(); }}
-                        disabled={uploadingSerie === d.id_detalle}
-                        className="text-[10px] text-zinc-400 hover:text-yellow-600 underline"
-                      >
-                        {uploadingSerie === d.id_detalle ? 'subiendo…' : '+ foto serie'}
-                      </button>
-                    )}
-                    {!ventaCerrada && (
-                      <>
-                        <span className="text-[10px] text-zinc-300 dark:text-zinc-600">·</span>
-                        <button
-                          onClick={() => { setEditandoSerie(d.id_detalle); setSerieTexto(d.numero_serie); setSerieIdElegida(null); }}
-                          className="text-[10px] text-zinc-400 hover:text-yellow-600 dark:hover:text-yellow-400 underline">
-                          editar
-                        </button>
-                      </>
-                    )}
-                  </div>
-                ) : !ventaCerrada && (
-                  <button
-                    onClick={() => { setEditandoSerie(d.id_detalle); setSerieTexto(''); setSerieIdElegida(null); }}
-                    className="mt-1.5 inline-flex items-center gap-1 rounded border border-dashed border-yellow-500/60 px-2 py-0.5 text-[11px] font-medium text-yellow-700 dark:text-yellow-400 hover:bg-yellow-50 dark:hover:bg-yellow-400/10 hover:border-yellow-500">
-                    + agregar serie
-                  </button>
-                )}
+                <SeriesDeLinea
+                  d={d} ventaCerrada={ventaCerrada} idDeposito={venta.id_deposito}
+                  onCambio={cargar} onError={setPageError}
+                  uploadingSerie={uploadingSerie}
+                  onPedirFoto={idDet => { serieDetalleRef.current = idDet; serieInputRef.current?.click(); }}
+                  onVerFoto={setPreviewSerie}
+                />
               </div>
             );
           })}

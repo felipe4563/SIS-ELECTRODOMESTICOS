@@ -25,6 +25,12 @@ export const ventasService = {
   actualizarSerie: (id_detalle, numero_serie, id_serie) =>
     api.put(`/ventas/detalle/${id_detalle}/serie`, { numero_serie, id_serie }),
 
+  agregarSerieVenta: (id_detalle, payload) =>
+    api.post(`/ventas/detalle/${id_detalle}/series`, payload),
+
+  quitarSerieVenta: (id_detalle, id_serie) =>
+    api.delete(`/ventas/detalle/${id_detalle}/series/${id_serie}`),
+
   subirImagenSerie: (id_detalle, file) => {
     const form = new FormData();
     form.append('imagen_serie', file);
