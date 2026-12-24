@@ -5,6 +5,7 @@ import { productosService }       from '../../services/productos.service';
 import { usePermission }          from '../../hooks/usePermission';
 import { useEmpresa }             from '../../contexts/EmpresaContext';
 import { descargarTransferenciaPDF } from './TransferenciaImprimir';
+import { ubicacionesPosibles, permiteElegirExistente } from '../../utils/seriesUbicacion';
 
 const fmtFecha = s => s ? new Date(s).toLocaleString('es-BO') : '—';
 const fmtCant  = n => Math.round(Number(n ?? 0)).toLocaleString('es-BO');
@@ -219,19 +220,38 @@ export default function TransferenciaDetalle() {
   };
 
   const abrirSeries = async (d) => {
+    // En BORRADOR el modal sigue siendo lo que era: se arma un conjunto y se
+    // guarda entero (por eso desmarcar quita la serie). Una vez emitida, las
+    // unidades ya se movieron y las series se agregan de a una, con la
+    // ubicación que corresponde a dónde está cada unidad.
+    const emitida   = trf.estado !== 'BORRADOR';
+    const ubicDisp  = emitida ? ubicacionesPosibles(trf.estado, d) : ['ORIGEN'];
+    const ubicacion = ubicDisp[0] ?? null;
+
     setModalSeries({
       id_detalle: d.id_detalle,
       id_producto: d.id_producto,
       producto_nombre: d.producto_nombre,
       cantidad: d.cantidad_enviada,
       seleccion: (d.series ?? []).map(s => s.id_serie),
+      yaCargadas: (d.series ?? []),
+      emitida,
+      ubicDisp,
+      ubicacion,
+      numeroNuevo: '',
       disponibles: [],
       cargando: true,
       error: '',
       guardando: false,
     });
+    if (emitida && !permiteElegirExistente(ubicacion)) {
+      // En tránsito no hay series libres que listar: sólo se escribe.
+      setModalSeries(prev => (prev && prev.id_detalle === d.id_detalle) ? { ...prev, cargando: false } : prev);
+      return;
+    }
     try {
-      const { data } = await productosService.getSeriesProducto(d.id_producto, d.id_deposito_origen, {
+      const deposito = ubicacion === 'DESTINO' ? trf.id_deposito_destino : d.id_deposito_origen;
+      const { data } = await productosService.getSeriesProducto(d.id_producto, deposito, {
         excluirTransferencia: trf.id_transferencia,
       });
       setModalSeries(prev => (prev && prev.id_detalle === d.id_detalle) ? { ...prev, disponibles: data.series ?? [], cargando: false } : prev);
@@ -248,6 +268,44 @@ export default function TransferenciaDetalle() {
       if (prev.seleccion.length >= Number(prev.cantidad)) return prev;
       return { ...prev, seleccion: [...prev.seleccion, id_serie] };
     });
+  };
+
+  // Agrega UNA serie a la línea, escrita o elegida. Es el camino de una
+  // transferencia ya emitida: el PUT general que usa guardarSeriesModal el
+  // backend sólo lo acepta en BORRADOR.
+  const agregarSerie = async (payload) => {
+    if (!modalSeries) return;
+    setModalSeries(prev => ({ ...prev, guardando: true, error: '' }));
+    try {
+      await transferenciasService.agregarSerieDetalle(id, modalSeries.id_detalle, {
+        ...payload,
+        ubicacion: modalSeries.ubicacion,
+      });
+      setModalSeries(null);
+      await cargar();
+    } catch (err) {
+      setModalSeries(prev => ({
+        ...prev,
+        guardando: false,
+        error: err.response?.data?.mensaje ?? 'Error al agregar el número de serie',
+      }));
+    }
+  };
+
+  // Cambiar de ubicación cambia el depósito donde buscar las series elegibles.
+  const cambiarUbicacion = async (ubicacion) => {
+    setModalSeries(prev => ({ ...prev, ubicacion, disponibles: [], error: '', cargando: permiteElegirExistente(ubicacion) }));
+    if (!permiteElegirExistente(ubicacion)) return;
+    const linea = (trf.detalle ?? []).find(x => x.id_detalle === modalSeries.id_detalle);
+    try {
+      const deposito = ubicacion === 'DESTINO' ? trf.id_deposito_destino : linea?.id_deposito_origen;
+      const { data } = await productosService.getSeriesProducto(modalSeries.id_producto, deposito, {
+        excluirTransferencia: trf.id_transferencia,
+      });
+      setModalSeries(prev => prev ? { ...prev, disponibles: data.series ?? [], cargando: false } : prev);
+    } catch {
+      setModalSeries(prev => prev ? { ...prev, error: 'Error al cargar las series', cargando: false } : prev);
+    }
   };
 
   const guardarSeriesModal = async () => {
@@ -294,6 +352,11 @@ export default function TransferenciaDetalle() {
   const puedeEnviar  = puede('transferir_enviar', 'inventario');
   const puedeRecibir = puede('transferir_recibir', 'inventario');
   const puedeAnular  = puede('transferir_anular', 'inventario');
+
+  // Las series las carga tanto quien despacha como quien recibe: de quién es la
+  // unidad depende del estado. Sólo se cierra con la transferencia anulada.
+  const puedeTocarSeries =
+    (puedeEditar || puedeEnviar || puedeRecibir) && trf?.estado !== 'ANULADA';
 
   // La fecha de llegada la anota tanto quien despacha como quien recibe, y
   // solo mientras la transferencia siga abierta.
@@ -514,7 +577,7 @@ export default function TransferenciaDetalle() {
                       {d.unidad_nombre && (
                         <p className="text-xs text-zinc-500 dark:text-zinc-400">Unidad: {d.unidad_nombre}</p>
                       )}
-                      {trf.estado === 'BORRADOR' && puedeEditar && (
+                      {puedeTocarSeries && (
                         <button type="button" onClick={() => abrirSeries(d)}
                           className="text-[11px] px-2 py-1 rounded-lg border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-900/20 text-amber-700 dark:text-amber-400 font-medium hover:bg-amber-100 dark:hover:bg-amber-900/30 transition-colors">
                           {d.series?.length > 0 ? `Series elegidas (${d.series.length}/${fmtCant(d.cantidad_enviada)})` : 'Elegir series'}
@@ -909,14 +972,84 @@ export default function TransferenciaDetalle() {
         <Modal titulo={`Series — ${modalSeries.producto_nombre}`} onClose={() => setModalSeries(null)}>
           <div className="space-y-4">
             <p className="text-sm text-zinc-600 dark:text-zinc-400">
-              Elegí hasta {fmtCant(modalSeries.cantidad)} serie(s) para esta línea.
+              {modalSeries.emitida
+                ? `Agregá un número de serie a esta línea (${modalSeries.yaCargadas.length}/${fmtCant(modalSeries.cantidad)} cargadas).`
+                : `Elegí hasta ${fmtCant(modalSeries.cantidad)} serie(s) para esta línea.`}
             </p>
+
+            {modalSeries.emitida && modalSeries.ubicDisp.length === 0 && (
+              <p className="text-sm text-red-500">
+                No se pueden cargar series en una transferencia en estado {trf.estado}.
+              </p>
+            )}
+
+            {/* Dónde está la unidad: en PARCIAL conviven las tres, y sólo quien
+                tiene el equipo en la mano sabe cuál es. Con una sola, no se
+                pregunta. */}
+            {modalSeries.emitida && modalSeries.ubicDisp.length > 1 && (
+              <div>
+                <p className="text-xs font-medium text-zinc-500 dark:text-zinc-400 mb-1">¿Dónde está la unidad?</p>
+                <div className="flex gap-2 flex-wrap">
+                  {modalSeries.ubicDisp.map(u => (
+                    <button key={u} type="button" onClick={() => cambiarUbicacion(u)}
+                      className={`text-xs px-3 py-1.5 rounded-lg border font-medium transition-colors ${
+                        modalSeries.ubicacion === u
+                          ? 'border-amber-400 bg-amber-50 dark:bg-amber-900/30 text-amber-700 dark:text-amber-300'
+                          : 'border-zinc-200 dark:border-zinc-700 text-zinc-600 dark:text-zinc-400 hover:bg-zinc-50 dark:hover:bg-zinc-800'
+                      }`}>
+                      {u === 'ORIGEN' ? 'Todavía en el origen' : u === 'TRANSITO' ? 'Ya despachada, viajando' : 'Ya recibida en el destino'}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {modalSeries.emitida && modalSeries.ubicDisp.length > 0 && (
+              <div>
+                <p className="text-xs font-medium text-zinc-500 dark:text-zinc-400 mb-1">Escribir el número de serie</p>
+                <div className="flex gap-2">
+                  <input value={modalSeries.numeroNuevo}
+                    onChange={e => setModalSeries(prev => ({ ...prev, numeroNuevo: e.target.value }))}
+                    placeholder="Ej. SN-123456"
+                    className="flex-1 px-3 py-2 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-sm font-mono text-zinc-800 dark:text-zinc-200" />
+                  <button type="button"
+                    onClick={() => agregarSerie({ numero_serie: modalSeries.numeroNuevo.trim() })}
+                    disabled={modalSeries.guardando || !modalSeries.numeroNuevo.trim()}
+                    className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 disabled:opacity-60 text-white font-semibold text-sm transition-colors">
+                    Agregar
+                  </button>
+                </div>
+                {!permiteElegirExistente(modalSeries.ubicacion) && (
+                  <p className="mt-1 text-[11px] text-zinc-400 dark:text-zinc-500">
+                    Una unidad que ya salió no tiene series libres para elegir: hay que escribir el número.
+                  </p>
+                )}
+              </div>
+            )}
             <div className="max-h-60 overflow-y-auto space-y-1 border border-zinc-200 dark:border-zinc-700 rounded-xl p-2">
               {modalSeries.cargando ? (
                 <p className="text-xs text-zinc-400 text-center py-2">Cargando series…</p>
               ) : modalSeries.disponibles.length === 0 ? (
                 <p className="text-xs text-zinc-400 text-center py-2">Sin series disponibles en este depósito</p>
               ) : (
+                modalSeries.emitida ? (
+                  // Las que ya están en esta línea no se vuelven a ofrecer:
+                  // listarDisponibles las incluye a propósito para el modo
+                  // borrador, donde se desmarcan.
+                  modalSeries.disponibles
+                    .filter(s => !modalSeries.yaCargadas.some(y => y.id_serie === s.id_serie))
+                    .map(s => (
+                    <div key={s.id_serie}
+                      className="flex items-center justify-between gap-2 text-sm px-2 py-1.5 rounded-lg hover:bg-zinc-50 dark:hover:bg-zinc-800">
+                      <span className="font-mono text-zinc-700 dark:text-zinc-300">{s.numero_serie}</span>
+                      <button type="button" onClick={() => agregarSerie({ id_serie: s.id_serie })}
+                        disabled={modalSeries.guardando}
+                        className="text-[11px] px-2 py-1 rounded-lg border border-amber-300 dark:border-amber-700 text-amber-700 dark:text-amber-400 font-medium disabled:opacity-60 hover:bg-amber-50 dark:hover:bg-amber-900/20 transition-colors">
+                        Agregar
+                      </button>
+                    </div>
+                  ))
+                ) : (
                 modalSeries.disponibles.map(s => {
                   const marcada   = modalSeries.seleccion.includes(s.id_serie);
                   const bloqueada = !marcada && modalSeries.seleccion.length >= Number(modalSeries.cantidad);
@@ -929,20 +1062,25 @@ export default function TransferenciaDetalle() {
                     </label>
                   );
                 })
+                )
               )}
             </div>
             <p className="text-xs text-zinc-500 dark:text-zinc-400">
-              Elegidas: {modalSeries.seleccion.length}/{fmtCant(modalSeries.cantidad)}
+              {modalSeries.emitida
+                ? `Cargadas: ${modalSeries.yaCargadas.length}/${fmtCant(modalSeries.cantidad)}`
+                : `Elegidas: ${modalSeries.seleccion.length}/${fmtCant(modalSeries.cantidad)}`}
             </p>
             {modalSeries.error && <p className="text-sm text-red-500">{modalSeries.error}</p>}
             <div className="flex gap-2 pt-1">
-              <button onClick={guardarSeriesModal} disabled={modalSeries.guardando || modalSeries.cargando}
-                className="flex-1 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 disabled:opacity-60 text-white font-semibold text-sm transition-colors">
-                {modalSeries.guardando ? 'Guardando…' : 'Guardar series'}
-              </button>
+              {!modalSeries.emitida && (
+                <button onClick={guardarSeriesModal} disabled={modalSeries.guardando || modalSeries.cargando}
+                  className="flex-1 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 disabled:opacity-60 text-white font-semibold text-sm transition-colors">
+                  {modalSeries.guardando ? 'Guardando…' : 'Guardar series'}
+                </button>
+              )}
               <button onClick={() => setModalSeries(null)}
-                className="px-4 py-2 rounded-xl border border-zinc-200 dark:border-zinc-700 text-zinc-600 dark:text-zinc-400 text-sm font-medium hover:bg-zinc-50 dark:hover:bg-zinc-800 transition-colors">
-                Cancelar
+                className={`${modalSeries.emitida ? 'flex-1 justify-center' : ''} px-4 py-2 rounded-xl border border-zinc-200 dark:border-zinc-700 text-zinc-600 dark:text-zinc-400 text-sm font-medium hover:bg-zinc-50 dark:hover:bg-zinc-800 transition-colors`}>
+                {modalSeries.emitida ? 'Cerrar' : 'Cancelar'}
               </button>
             </div>
           </div>
