@@ -253,6 +253,10 @@ export default function TransferenciaDetalle() {
       const deposito = ubicacion === 'DESTINO' ? trf.id_deposito_destino : d.id_deposito_origen;
       const { data } = await productosService.getSeriesProducto(d.id_producto, deposito, {
         excluirTransferencia: trf.id_transferencia,
+        // Ya emitida se listan las series del depósito de DESTINO, donde viven
+        // las unidades que llegaron por otras transferencias ya recibidas:
+        // engancharlas se las borraría del detalle de aquel documento.
+        sinEnganche: emitida,
       });
       setModalSeries(prev => (prev && prev.id_detalle === d.id_detalle) ? { ...prev, disponibles: data.series ?? [], cargando: false } : prev);
     } catch {
@@ -292,6 +296,25 @@ export default function TransferenciaDetalle() {
     }
   };
 
+  // Quita una serie ya cargada. Es el reverso de agregarSerie: con el número
+  // escrito a mano, equivocarse es lo más probable, y sin esto el número mal
+  // tipeado queda ocupando cupo y bloqueando el correcto.
+  const quitarSerie = async (idSerie) => {
+    if (!modalSeries) return;
+    setModalSeries(prev => prev ? { ...prev, guardando: true, error: '' } : prev);
+    try {
+      await transferenciasService.quitarSerieDetalle(id, modalSeries.id_detalle, idSerie);
+      setModalSeries(null);
+      await cargar();
+    } catch (err) {
+      setModalSeries(prev => prev ? {
+        ...prev,
+        guardando: false,
+        error: err.response?.data?.mensaje ?? 'Error al quitar el número de serie',
+      } : prev);
+    }
+  };
+
   // Cambiar de ubicación cambia el depósito donde buscar las series elegibles.
   const cambiarUbicacion = async (ubicacion) => {
     setModalSeries(prev => ({ ...prev, ubicacion, disponibles: [], error: '', cargando: permiteElegirExistente(ubicacion) }));
@@ -301,6 +324,7 @@ export default function TransferenciaDetalle() {
       const deposito = ubicacion === 'DESTINO' ? trf.id_deposito_destino : linea?.id_deposito_origen;
       const { data } = await productosService.getSeriesProducto(modalSeries.id_producto, deposito, {
         excluirTransferencia: trf.id_transferencia,
+        sinEnganche: modalSeries.emitida,
       });
       setModalSeries(prev => prev ? { ...prev, disponibles: data.series ?? [], cargando: false } : prev);
     } catch {
@@ -1024,6 +1048,24 @@ export default function TransferenciaDetalle() {
                     Una unidad que ya salió no tiene series libres para elegir: hay que escribir el número.
                   </p>
                 )}
+              </div>
+            )}
+            {modalSeries.emitida && modalSeries.yaCargadas.length > 0 && (
+              <div>
+                <p className="text-xs font-medium text-zinc-500 dark:text-zinc-400 mb-1">Ya cargadas en esta línea</p>
+                <div className="max-h-40 overflow-y-auto space-y-1 border border-zinc-200 dark:border-zinc-700 rounded-xl p-2">
+                  {modalSeries.yaCargadas.map(s => (
+                    <div key={s.id_serie}
+                      className="flex items-center justify-between gap-2 text-sm px-2 py-1.5 rounded-lg hover:bg-zinc-50 dark:hover:bg-zinc-800">
+                      <span className="font-mono text-zinc-700 dark:text-zinc-300">{s.numero_serie}</span>
+                      <button type="button" onClick={() => quitarSerie(s.id_serie)}
+                        disabled={modalSeries.guardando}
+                        className="text-[11px] px-2 py-1 rounded-lg border border-zinc-300 dark:border-zinc-600 text-zinc-600 dark:text-zinc-400 font-medium disabled:opacity-60 hover:bg-red-50 hover:text-red-600 hover:border-red-300 dark:hover:bg-red-900/20 transition-colors">
+                        Quitar
+                      </button>
+                    </div>
+                  ))}
+                </div>
               </div>
             )}
             <div className="max-h-60 overflow-y-auto space-y-1 border border-zinc-200 dark:border-zinc-700 rounded-xl p-2">

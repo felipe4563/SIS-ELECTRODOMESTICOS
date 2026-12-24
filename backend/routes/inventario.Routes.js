@@ -111,6 +111,17 @@ router.post('/transferencias/:id/detalle/:idDetalle/series',
   ]),
   opsCtrl.agregarSerieADetalle);
 
+// Quitar una serie mal cargada: los mismos permisos que para cargarla, porque
+// corregir un número recién tipeado es parte del mismo acto.
+router.delete('/transferencias/:id/detalle/:idDetalle/series/:idSerie',
+  authMiddleware,
+  checkAnyPermission([
+    ['transferir_solicitar', 'inventario'],
+    ['transferir_enviar',    'inventario'],
+    ['transferir_recibir',   'inventario'],
+  ]),
+  opsCtrl.quitarSerieDeDetalle);
+
 // ── Ajustes de inventario ─────────────────────────────────────────────────────
 const puedeVerAjustes = checkAnyPermission([
   ['ajuste_crear',   'inventario'],

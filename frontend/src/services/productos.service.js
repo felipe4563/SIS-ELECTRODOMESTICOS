@@ -39,6 +39,7 @@ export const productosService = {
     const params = {};
     if (opts.excluirTransferencia) params.excluir_transferencia = opts.excluirTransferencia;
     if (opts.incluirReservadas) params.incluir_reservadas = 1;
+    if (opts.sinEnganche) params.sin_enganche = 1;
     return api.get(`/productos/${id_producto}/series/${id_deposito}`, { params });
   },
   cargarSerieManual: (id_producto, id_deposito, numero_serie, file) => {

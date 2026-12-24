@@ -1,8 +1,14 @@
 'use strict';
 const db = require('../config/db');
 const productoSeries = require('../models/productoSeries');
-const { ubicacionesPosibles, permiteElegirExistente } = require('../utils/seriesUbicacion');
+const { ubicacionesPosibles, permiteElegirExistente, cupoPorUbicacion } = require('../utils/seriesUbicacion');
 const UBICACIONES = ['ORIGEN', 'TRANSITO', 'DESTINO'];
+// Para los mensajes de error: el usuario piensa en "el origen", no en ORIGEN.
+const ETIQUETA_UBICACION = {
+  ORIGEN:   'el depósito de origen',
+  TRANSITO: 'tránsito',
+  DESTINO:  'el depósito de destino',
+};
 
 const getIp = req => req.ip || req.socket?.remoteAddress || null;
 
@@ -925,7 +931,8 @@ const agregarSerieADetalle = async (req, res) => {
               t.estado, t.id_deposito_destino
          FROM transferencia_detalle td
          JOIN transferencias t ON t.id_transferencia = td.id_transferencia
-        WHERE td.id_detalle = ? AND td.id_transferencia = ?`,
+        WHERE td.id_detalle = ? AND td.id_transferencia = ?
+        FOR UPDATE`,
       [idDetalle, id]
     );
     if (!linea) throw new ApiError(404, 'Línea de transferencia no encontrada');
@@ -941,17 +948,26 @@ const agregarSerieADetalle = async (req, res) => {
       throw new ApiError(400, 'Una unidad en tránsito no tiene series libres para elegir: hay que escribir el número');
     }
 
-    const [[{ ya }]] = await conn.query(
-      `SELECT COUNT(*) AS ya FROM compra_detalle_series WHERE id_transferencia_detalle = ?`,
-      [idDetalle]
-    );
-    if (Number(ya) >= Number(linea.cantidad_enviada)) {
-      throw new ApiError(400, `La línea ya tiene ${ya} series para una cantidad de ${Number(linea.cantidad_enviada)}`);
-    }
-
     // TRANSITO vive en el depósito de origen: moverATransito sólo cambia el
     // estado, no el depósito (ver models/productoSeries.js).
     const idDeposito = ubicacion === 'DESTINO' ? linea.id_deposito_destino : linea.id_deposito_origen;
+
+    // El cupo se mide contra las unidades que hay EN ESA UBICACIÓN, no contra
+    // la línea entera: ver cupoPorUbicacion. Las ya cargadas se clasifican por
+    // su propio estado y depósito, que es donde la unidad realmente está.
+    const condicionUbicacion = ubicacion === 'TRANSITO'
+      ? { sql: `estado = 'EN_TRANSITO'`, params: [] }
+      : { sql: `estado = 'EN_STOCK' AND id_deposito_actual = ?`, params: [idDeposito] };
+    const [[{ ya }]] = await conn.query(
+      `SELECT COUNT(*) AS ya FROM compra_detalle_series
+        WHERE id_transferencia_detalle = ? AND ${condicionUbicacion.sql}`,
+      [idDetalle, ...condicionUbicacion.params]
+    );
+    const cupo = cupoPorUbicacion(linea.estado, ubicacion, linea);
+    if (Number(ya) >= cupo) {
+      throw new ApiError(400,
+        `En esta línea ya hay ${ya} de ${cupo} unidad(es) con serie en ${ETIQUETA_UBICACION[ubicacion]}`);
+    }
 
     let idSerieFinal = id_serie;
     // Una serie escrita a mano nace EN_STOCK en el depósito que corresponde, y
@@ -1012,6 +1028,79 @@ const agregarSerieADetalle = async (req, res) => {
     if (err instanceof ApiError) return res.status(err.status).json({ mensaje: err.message });
     console.error('[agregarSerieADetalle]', err);
     return res.status(500).json({ mensaje: 'Error al agregar el número de serie' });
+  } finally {
+    conn.release();
+  }
+};
+
+// Quita una serie de una línea de transferencia ya emitida. Sin esto, un número
+// tipeado mal — el error más probable ahora que se escribe a mano — es
+// irreversible desde la pantalla: ocupa cupo de la línea y, por el UNIQUE de
+// (producto, número), bloquea el número correcto. Compras ya tiene su gemelo
+// (eliminarSerieDetalle en compras.Controller.js).
+//
+// Dos caminos, según de dónde salió la unidad:
+//  - escrita a mano y sin compra detrás (origen MANUAL, id_detalle NULL): se
+//    borra la fila, que es lo que libera el número para volver a escribirlo.
+//  - venida de una compra: sólo se la desengancha, nunca se borra el registro
+//    de una unidad que entró por un documento. Y si está viajando se rechaza:
+//    devolverla a EN_STOCK acá inventaría un movimiento de inventario que le
+//    corresponde a recibir o anular.
+const quitarSerieDeDetalle = async (req, res) => {
+  const conn = await db.promise().getConnection();
+  try {
+    const { id, idDetalle, idSerie } = req.params;
+
+    await conn.beginTransaction();
+
+    const [[serie]] = await conn.query(
+      `SELECT cds.id_serie, cds.numero_serie, cds.estado, cds.origen,
+              cds.id_detalle AS id_compra_detalle, cds.id_venta_detalle,
+              t.estado AS estado_trf
+         FROM compra_detalle_series cds
+         JOIN transferencia_detalle td ON td.id_detalle = cds.id_transferencia_detalle
+         JOIN transferencias t ON t.id_transferencia = td.id_transferencia
+        WHERE cds.id_serie = ? AND cds.id_transferencia_detalle = ? AND td.id_transferencia = ?
+        FOR UPDATE`,
+      [idSerie, idDetalle, id]
+    );
+    if (!serie) throw new ApiError(404, 'Esa serie no está cargada en esta línea');
+
+    if (serie.estado_trf === 'ANULADA') {
+      throw new ApiError(400, 'No se pueden tocar las series de una transferencia anulada');
+    }
+    if (serie.id_venta_detalle || serie.estado === 'VENDIDA') {
+      throw new ApiError(409, 'Esa unidad ya se vendió: no se le puede sacar el número de serie');
+    }
+
+    const esManualSuelta = serie.origen === 'MANUAL' && serie.id_compra_detalle === null;
+    if (!esManualSuelta && serie.estado === 'EN_TRANSITO') {
+      throw new ApiError(409, 'Esa unidad está viajando: la serie se libera al recibir o al anular la transferencia');
+    }
+
+    const [r] = esManualSuelta
+      ? await conn.query(
+          `DELETE FROM compra_detalle_series
+            WHERE id_serie = ? AND id_transferencia_detalle = ? AND id_venta_detalle IS NULL`,
+          [idSerie, idDetalle])
+      : await conn.query(
+          `UPDATE compra_detalle_series SET id_transferencia_detalle = NULL
+            WHERE id_serie = ? AND id_transferencia_detalle = ? AND estado = 'EN_STOCK'`,
+          [idSerie, idDetalle]);
+    if (r.affectedRows !== 1) {
+      throw new ApiError(409, 'La unidad cambió de estado mientras se quitaba; recargá e intentá de nuevo');
+    }
+
+    await conn.commit();
+    await auditLog(req.user.id_usuario, 'compra_detalle_series', idSerie,
+      esManualSuelta ? 'DELETE' : 'UPDATE', getIp(req));
+
+    return res.json({ ok: true, borrada: esManualSuelta, numero_serie: serie.numero_serie });
+  } catch (err) {
+    await conn.rollback().catch(() => {});
+    if (err instanceof ApiError) return res.status(err.status).json({ mensaje: err.message });
+    console.error('[quitarSerieDeDetalle]', err);
+    return res.status(500).json({ mensaje: 'Error al quitar el número de serie' });
   } finally {
     conn.release();
   }
@@ -1284,6 +1373,6 @@ const anularAjuste = async (req, res) => {
 module.exports = {
   getTransferencias, getTransferencia, createTransferencia, updateTransferencia, emitirTransferencia,
   enviarTransferencia, recibirTransferencia, anularTransferencia,
-  actualizarFechaLlegadaDetalle, agregarSerieADetalle,
+  actualizarFechaLlegadaDetalle, agregarSerieADetalle, quitarSerieDeDetalle,
   getAjustes, getAjuste, createAjuste, updateAjuste, aprobarAjuste, anularAjuste,
 };

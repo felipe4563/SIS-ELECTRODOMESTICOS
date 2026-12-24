@@ -25,14 +25,27 @@
 // las unidades reservadas por una transferencia no enviada): si las
 // excluyera, mostraría "faltan series" falsos e invitaría a cargar a mano
 // un número que ya existe (DUPLICADO).
-async function listarDisponibles(db, { id_producto, id_deposito, excluirTransferencia = null, incluirReservadas = false }) {
-  const filtroReserva = incluirReservadas ? '' : `
+// `sinEnganche` (opcional): excluye TODA serie que ya cuelgue de otra línea de
+// transferencia, incluso una ANULADA o RECIBIDA. Lo usa el modal de una
+// transferencia ya emitida: como en ese modo se listan las series EN_STOCK del
+// depósito de DESTINO, el relajo de 'RECIBIDA' ofrecería justamente las
+// unidades que llegaron ahí por otras transferencias ya cerradas, y
+// engancharlas las borraría del detalle de aquel documento
+// (compra_detalle_series tiene una sola FK de transferencia).
+async function listarDisponibles(db, { id_producto, id_deposito, excluirTransferencia = null, incluirReservadas = false, sinEnganche = false }) {
+  let filtroReserva = '';
+  let params = [id_producto, id_deposito];
+  if (sinEnganche) {
+    filtroReserva = `
+       AND (cds.id_transferencia_detalle IS NULL OR t2.id_transferencia = ?)`;
+    params = [id_producto, id_deposito, excluirTransferencia];
+  } else if (!incluirReservadas) {
+    filtroReserva = `
        AND (cds.id_transferencia_detalle IS NULL
             OR t2.estado IN ('ANULADA', 'RECIBIDA')
             OR t2.id_transferencia = ?)`;
-  const params = incluirReservadas
-    ? [id_producto, id_deposito]
-    : [id_producto, id_deposito, excluirTransferencia];
+    params = [id_producto, id_deposito, excluirTransferencia];
+  }
   const [rows] = await db.promise().query(
     `SELECT cds.id_serie, cds.numero_serie, cds.imagen_url
      FROM compra_detalle_series cds

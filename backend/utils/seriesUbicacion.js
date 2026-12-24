@@ -48,4 +48,28 @@ function permiteElegirExistente(ubicacion) {
   return ubicacion !== 'TRANSITO';
 }
 
-module.exports = { ubicacionesPosibles, permiteElegirExistente };
+/**
+ * Cuántas unidades de la línea pueden tener serie en esa ubicación. El cupo de
+ * la línea entera (cantidad_enviada) no alcanza: una línea de 3 despachada
+ * entera y recibida a medias tiene 1 sola unidad viajando, y si deja cargar 3
+ * series en TRANSITO, al recibirse la transferencia dos quedan EN_TRANSITO
+ * para siempre (recibir y anular rechazan una RECIBIDA). Cada ubicación cuenta
+ * contra lo que físicamente hay ahí.
+ */
+function cupoPorUbicacion(estado, ubicacion, { cantidad_enviada, cantidad_despachada, cantidad_recibida } = {}) {
+  if (!ubicacionesPosibles(estado, { cantidad_enviada, cantidad_despachada, cantidad_recibida }).includes(ubicacion)) return 0;
+
+  const enviada    = toNum(cantidad_enviada);
+  const despachada = toNum(cantidad_despachada);
+  const recibida   = toNum(cantidad_recibida);
+
+  // En BORRADOR/SOLICITADA los contadores de despacho todavía no significan
+  // nada: ubicacionesPosibles ya devolvió sólo ORIGEN, y el cupo es lo pedido.
+  if (estado === 'BORRADOR' || estado === 'SOLICITADA') return Math.max(0, enviada);
+
+  if (ubicacion === 'ORIGEN')   return Math.max(0, enviada - despachada);
+  if (ubicacion === 'TRANSITO') return Math.max(0, despachada - recibida);
+  if (ubicacion === 'DESTINO')  return Math.max(0, recibida);
+  return 0;
+}
+module.exports = { ubicacionesPosibles, permiteElegirExistente, cupoPorUbicacion };

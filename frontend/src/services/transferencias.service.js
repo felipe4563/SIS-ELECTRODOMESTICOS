@@ -13,6 +13,11 @@ export const transferenciasService = {
   // sólo acepta en BORRADOR.
   agregarSerieDetalle: (id, idDetalle, data) =>
     api.post(`/inventario/transferencias/${id}/detalle/${idDetalle}/series`, data),
+  // Quita una serie mal cargada. Si la escribió a mano y no viene de una
+  // compra, borra el número (es lo que libera el UNIQUE para reescribirlo);
+  // si vino de una compra, sólo la desengancha de la línea.
+  quitarSerieDetalle: (id, idDetalle, idSerie) =>
+    api.delete(`/inventario/transferencias/${id}/detalle/${idDetalle}/series/${idSerie}`),
   actualizarFechaLlegadaDetalle: (id, idDetalle, fecha_estim_llegada) =>
     api.put(`/inventario/transferencias/${id}/detalle/${idDetalle}/fecha-llegada`, { fecha_estim_llegada }),
 };

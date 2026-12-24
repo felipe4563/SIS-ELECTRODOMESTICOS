@@ -446,12 +446,16 @@ const getSeriesProducto = async (req, res) => {
     // en borrador para ver también las series que ella misma ya reservó.
     // ?incluir_reservadas=1: lo usa el panel de backfill del detalle de
     // producto (cuenta series contra stock físico, ver listarDisponibles).
+    // ?sin_enganche=1: lo usa el modal de una transferencia ya emitida, para no
+    // ofrecer series que ya figuran en el detalle de OTRA transferencia (le
+    // borraría la serie a aquel documento, ver listarDisponibles).
     const excluirTransferencia = Number(req.query.excluir_transferencia);
     const series = await productoSeries.listarDisponibles(db, {
       id_producto: id,
       id_deposito,
       excluirTransferencia: Number.isInteger(excluirTransferencia) && excluirTransferencia > 0 ? excluirTransferencia : null,
       incluirReservadas: req.query.incluir_reservadas === '1',
+      sinEnganche: req.query.sin_enganche === '1',
     });
 
     return res.json({ cantidad_stock, series });
