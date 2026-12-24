@@ -905,11 +905,17 @@ const agregarSerieADetalle = async (req, res) => {
   try {
     const { id, idDetalle } = req.params;
     const { id_serie, ubicacion } = req.body ?? {};
+    const numeroSerie = String(req.body?.numero_serie ?? '').trim();
 
     if (!UBICACIONES.includes(ubicacion)) {
       throw new ApiError(400, `La ubicación debe ser una de: ${UBICACIONES.join(', ')}`);
     }
-    if (!id_serie) throw new ApiError(400, 'Falta id_serie');
+    if (id_serie && numeroSerie) {
+      throw new ApiError(400, 'Mandá id_serie para elegir una serie existente o numero_serie para escribir una nueva, no las dos');
+    }
+    if (!id_serie && !numeroSerie) {
+      throw new ApiError(400, 'Falta id_serie o numero_serie');
+    }
 
     await conn.beginTransaction();
 
@@ -931,7 +937,7 @@ const agregarSerieADetalle = async (req, res) => {
     if (!posibles.includes(ubicacion)) {
       throw new ApiError(400, `En esta línea la unidad sólo puede estar en: ${posibles.join(', ')}`);
     }
-    if (!permiteElegirExistente(ubicacion)) {
+    if (id_serie && !permiteElegirExistente(ubicacion)) {
       throw new ApiError(400, 'Una unidad en tránsito no tiene series libres para elegir: hay que escribir el número');
     }
 
@@ -943,17 +949,48 @@ const agregarSerieADetalle = async (req, res) => {
       throw new ApiError(400, `La línea ya tiene ${ya} series para una cantidad de ${Number(linea.cantidad_enviada)}`);
     }
 
+    // TRANSITO vive en el depósito de origen: moverATransito sólo cambia el
+    // estado, no el depósito (ver models/productoSeries.js).
     const idDeposito = ubicacion === 'DESTINO' ? linea.id_deposito_destino : linea.id_deposito_origen;
-    const estadoSerie = ubicacion === 'TRANSITO' ? 'EN_TRANSITO' : 'EN_STOCK';
+
+    let idSerieFinal = id_serie;
+    // Una serie escrita a mano nace EN_STOCK en el depósito que corresponde, y
+    // recién después, si la unidad ya salió, se la pasa a EN_TRANSITO. Todo en
+    // la misma transacción: si el enganche falla, la serie no queda huérfana.
+    if (numeroSerie) {
+      try {
+        const creada = await productoSeries.cargarManual(dbTx(conn), {
+          id_producto: linea.id_producto,
+          id_deposito: idDeposito,
+          numero_serie: numeroSerie,
+          imagen_url: null,
+          id_usuario: req.user.id_usuario,
+        });
+        idSerieFinal = creada.id_serie;
+      } catch (e) {
+        if (e.message === 'DUPLICADO') {
+          throw new ApiError(409, 'Ya existe ese número de serie para este producto');
+        }
+        throw e;
+      }
+    }
 
     try {
       await productoSeries.engancharATransferencia(conn, {
-        idSerie: id_serie,
+        idSerie: idSerieFinal,
         idDetalle,
         idProducto: linea.id_producto,
         idDeposito,
-        estadoSerie,
+        // Una recién creada todavía está EN_STOCK, aunque la ubicación pedida
+        // sea TRANSITO: el salto lo da moverATransito, abajo.
+        estadoSerie: (!numeroSerie && ubicacion === 'TRANSITO') ? 'EN_TRANSITO' : 'EN_STOCK',
       });
+      if (numeroSerie && ubicacion === 'TRANSITO') {
+        await productoSeries.moverATransito(dbTx(conn), [idSerieFinal], {
+          id_transferencia_detalle: idDetalle,
+          id_deposito_origen: linea.id_deposito_origen,
+        });
+      }
     } catch (e) {
       if (e.message === 'SERIE_NO_DISPONIBLE') {
         throw new ApiError(409, 'Esa serie no está disponible para esta línea');
@@ -962,13 +999,14 @@ const agregarSerieADetalle = async (req, res) => {
     }
 
     const [[serie]] = await conn.query(
-      `SELECT numero_serie FROM compra_detalle_series WHERE id_serie = ?`, [id_serie]
+      `SELECT numero_serie FROM compra_detalle_series WHERE id_serie = ?`, [idSerieFinal]
     );
 
     await conn.commit();
-    await auditLog(req.user.id_usuario, 'compra_detalle_series', id_serie, 'UPDATE', getIp(req));
+    await auditLog(req.user.id_usuario, 'compra_detalle_series', idSerieFinal,
+      numeroSerie ? 'INSERT' : 'UPDATE', getIp(req));
 
-    return res.status(201).json({ id_serie: Number(id_serie), numero_serie: serie?.numero_serie ?? null });
+    return res.status(201).json({ id_serie: Number(idSerieFinal), numero_serie: serie?.numero_serie ?? null });
   } catch (err) {
     await conn.rollback().catch(() => {});
     if (err instanceof ApiError) return res.status(err.status).json({ mensaje: err.message });
