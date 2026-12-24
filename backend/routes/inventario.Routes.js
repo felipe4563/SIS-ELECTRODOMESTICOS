@@ -98,6 +98,19 @@ router.put('/transferencias/:id/detalle/:idDetalle/fecha-llegada',
   ]),
   opsCtrl.actualizarFechaLlegadaDetalle);
 
+// Número de serie de una línea: mismos tres permisos y por el mismo motivo que
+// la fecha de llegada. De quién es la unidad depende del estado — antes de
+// salir la tiene el origen, ya recibida la tiene el destino —, así que no hay
+// un único rol que pueda cargarla.
+router.post('/transferencias/:id/detalle/:idDetalle/series',
+  authMiddleware,
+  checkAnyPermission([
+    ['transferir_solicitar', 'inventario'],
+    ['transferir_enviar',    'inventario'],
+    ['transferir_recibir',   'inventario'],
+  ]),
+  opsCtrl.agregarSerieADetalle);
+
 // ── Ajustes de inventario ─────────────────────────────────────────────────────
 const puedeVerAjustes = checkAnyPermission([
   ['ajuste_crear',   'inventario'],

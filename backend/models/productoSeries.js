@@ -142,9 +142,39 @@ async function revertirVenta(db, idsSerie, { id_deposito_destino }) {
   if (r.affectedRows !== idsSerie.length) throw new Error('SERIE_NO_DISPONIBLE');
 }
 
+// Engancha UNA serie a una línea de transferencia, en cualquier estado del
+// documento menos ANULADA. A diferencia de asociarSeriesATransferencia (que
+// sólo sirve en BORRADOR, donde la unidad está EN_STOCK en el origen), acá el
+// llamador dice en qué estado y en qué depósito tiene que estar la unidad,
+// porque eso cambia según dónde está en el viaje: ver utils/seriesUbicacion.js.
+//
+// Mismo criterio que su hermana: toda la elegibilidad se valida dentro del
+// propio UPDATE y se confirma con affectedRows, para que dos pedidos
+// simultáneos no puedan quedarse los dos con la misma serie. La condición del
+// LEFT JOIN es la que evita robarle la serie a otra transferencia todavía
+// activa.
+async function engancharATransferencia(conn, { idSerie, idDetalle, idProducto, idDeposito, estadoSerie }) {
+  const [r] = await conn.query(
+    `UPDATE compra_detalle_series cds
+     LEFT JOIN transferencia_detalle td ON td.id_detalle = cds.id_transferencia_detalle
+     LEFT JOIN transferencias t2 ON t2.id_transferencia = td.id_transferencia
+     SET cds.id_transferencia_detalle = ?
+     WHERE cds.id_serie = ?
+       AND cds.id_producto = ?
+       AND cds.id_deposito_actual = ?
+       AND cds.estado = ?
+       AND (cds.id_transferencia_detalle IS NULL
+            OR cds.id_transferencia_detalle = ?
+            OR t2.estado IN ('ANULADA', 'RECIBIDA'))`,
+    [idDetalle, idSerie, idProducto, idDeposito, estadoSerie, idDetalle]
+  );
+  if (r.affectedRows !== 1) throw new Error('SERIE_NO_DISPONIBLE');
+}
+
 module.exports = {
   listarDisponibles,
   cargarManual,
+  engancharATransferencia,
   moverATransito,
   confirmarRecepcion,
   revertirATransito,

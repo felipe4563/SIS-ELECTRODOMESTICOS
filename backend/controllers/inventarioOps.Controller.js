@@ -1,6 +1,8 @@
 'use strict';
 const db = require('../config/db');
 const productoSeries = require('../models/productoSeries');
+const { ubicacionesPosibles, permiteElegirExistente } = require('../utils/seriesUbicacion');
+const UBICACIONES = ['ORIGEN', 'TRANSITO', 'DESTINO'];
 
 const getIp = req => req.ip || req.socket?.remoteAddress || null;
 
@@ -893,6 +895,90 @@ const actualizarFechaLlegadaDetalle = async (req, res) => {
   }
 };
 
+// Agrega UN número de serie a una línea de transferencia, en cualquier estado
+// del documento menos ANULADA. La `ubicacion` viaja explícita en el cuerpo
+// porque una transferencia PARCIAL tiene unidades en los tres lados a la vez y
+// quien carga la serie es quien tiene el equipo en la mano: el servidor valida
+// la ubicación contra los contadores de la línea, no la adivina.
+const agregarSerieADetalle = async (req, res) => {
+  const conn = await db.promise().getConnection();
+  try {
+    const { id, idDetalle } = req.params;
+    const { id_serie, ubicacion } = req.body ?? {};
+
+    if (!UBICACIONES.includes(ubicacion)) {
+      throw new ApiError(400, `La ubicación debe ser una de: ${UBICACIONES.join(', ')}`);
+    }
+    if (!id_serie) throw new ApiError(400, 'Falta id_serie');
+
+    await conn.beginTransaction();
+
+    const [[linea]] = await conn.query(
+      `SELECT td.id_detalle, td.id_producto, td.id_deposito_origen,
+              td.cantidad_enviada, td.cantidad_despachada, td.cantidad_recibida,
+              t.estado, t.id_deposito_destino
+         FROM transferencia_detalle td
+         JOIN transferencias t ON t.id_transferencia = td.id_transferencia
+        WHERE td.id_detalle = ? AND td.id_transferencia = ?`,
+      [idDetalle, id]
+    );
+    if (!linea) throw new ApiError(404, 'Línea de transferencia no encontrada');
+
+    const posibles = ubicacionesPosibles(linea.estado, linea);
+    if (!posibles.length) {
+      throw new ApiError(400, `No se pueden cargar series en una transferencia en estado ${linea.estado}`);
+    }
+    if (!posibles.includes(ubicacion)) {
+      throw new ApiError(400, `En esta línea la unidad sólo puede estar en: ${posibles.join(', ')}`);
+    }
+    if (!permiteElegirExistente(ubicacion)) {
+      throw new ApiError(400, 'Una unidad en tránsito no tiene series libres para elegir: hay que escribir el número');
+    }
+
+    const [[{ ya }]] = await conn.query(
+      `SELECT COUNT(*) AS ya FROM compra_detalle_series WHERE id_transferencia_detalle = ?`,
+      [idDetalle]
+    );
+    if (Number(ya) >= Number(linea.cantidad_enviada)) {
+      throw new ApiError(400, `La línea ya tiene ${ya} series para una cantidad de ${Number(linea.cantidad_enviada)}`);
+    }
+
+    const idDeposito = ubicacion === 'DESTINO' ? linea.id_deposito_destino : linea.id_deposito_origen;
+    const estadoSerie = ubicacion === 'TRANSITO' ? 'EN_TRANSITO' : 'EN_STOCK';
+
+    try {
+      await productoSeries.engancharATransferencia(conn, {
+        idSerie: id_serie,
+        idDetalle,
+        idProducto: linea.id_producto,
+        idDeposito,
+        estadoSerie,
+      });
+    } catch (e) {
+      if (e.message === 'SERIE_NO_DISPONIBLE') {
+        throw new ApiError(409, 'Esa serie no está disponible para esta línea');
+      }
+      throw e;
+    }
+
+    const [[serie]] = await conn.query(
+      `SELECT numero_serie FROM compra_detalle_series WHERE id_serie = ?`, [id_serie]
+    );
+
+    await conn.commit();
+    await auditLog(req.user.id_usuario, 'compra_detalle_series', id_serie, 'UPDATE', getIp(req));
+
+    return res.status(201).json({ id_serie: Number(id_serie), numero_serie: serie?.numero_serie ?? null });
+  } catch (err) {
+    await conn.rollback().catch(() => {});
+    if (err instanceof ApiError) return res.status(err.status).json({ mensaje: err.message });
+    console.error('[agregarSerieADetalle]', err);
+    return res.status(500).json({ mensaje: 'Error al agregar el número de serie' });
+  } finally {
+    conn.release();
+  }
+};
+
 // ── AJUSTES DE INVENTARIO ─────────────────────────────────────────────────────
 
 const getAjustes = async (req, res) => {
@@ -1160,6 +1246,6 @@ const anularAjuste = async (req, res) => {
 module.exports = {
   getTransferencias, getTransferencia, createTransferencia, updateTransferencia, emitirTransferencia,
   enviarTransferencia, recibirTransferencia, anularTransferencia,
-  actualizarFechaLlegadaDetalle,
+  actualizarFechaLlegadaDetalle, agregarSerieADetalle,
   getAjustes, getAjuste, createAjuste, updateAjuste, aprobarAjuste, anularAjuste,
 };
